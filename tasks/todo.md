@@ -7,7 +7,12 @@ Matrix of 408 problems (802 Solve/Reduce calls) judged by an independent numeric
 - [x] (v0.7772) Modulus: large primes, composite and mixed systems
 - [x] (v0.7772) Primes domain
 - [x] (v0.7772) Integers: ternary quadratics and x^2+y^2+z^2==w^2 families complete with integer parameters
-- [ ] Generalised Lambert (x Log[x], x^x, x^2 == 2^x, x^2 E^x)
+- [x] (v0.7773) Generalised Lambert (x Log[x], x^x, x^2 == 2^x, x^2 E^x)
+- [x] Matrix at v0.7773 (802 calls): ok 648, declined 83, region 36, incomplete 23, wrong 7, echo 4 (v0.7770: 533 / 182 / 7 / 53 / 13 / 13)
+- [ ] Open, P2: quantifiers in Reduce/Resolve over the Reals beyond the univariate case; `Reduce[x^a == 2, x]`, `Reduce[x^Pi == 2, x]`, `Reduce[a^x == b, x, Reals]`; `Reduce[(x Log[x] - 1) (x - 2) == 0, x]`
+- [ ] Open, P2: trigonometric inequalities (`Sin[x] > 1/2`, `Tan[x] > 1 && 0 < x < Pi`), parametric inequalities (`a x > b`); `Cos[x] == x` over the Reals
+- [ ] Open, P2: transcendental systems in Reduce; Pell equations beside inequations (`x^2 - 2 y^2 == 1 && y != 0`); `1/x + 1/y + 1/z == 1` over all Integers
+- [ ] Open, P3: `Solve[x^2 == a, x, Modulus -> 5]` with a parameter; `x/2 == 3` mod 4; `x^x == x`, `x^(2 x) == 3`, `Log[a x + b] + c x == d`
 
 # Struve / Anger-Weber / Kelvin / MeijerG fix campaign (user 2027-01-01; review scratchpad/struve_meijer_review/REPORT.md; brief scratchpad/sfcamp/BRIEF.md)
 - [x] D array map: per-element decline fallback (v0.7716-17)

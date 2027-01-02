@@ -1785,6 +1785,81 @@ static void test_poly_in_kernel(void) {
              "List[List[Rule[x, Times[-1, ProductLog[1]]]]]");
 }
 
+/* Equations that reach the Lambert equation through x == E^u, an m-th root or a
+ * common exponential.  The real solution sets were checked against bracketing
+ * and bisection of 129 random equations of these shapes. */
+static void test_lambert_by_substitution(void) {
+    run_test("Solve[x Log[x] == 2, x, Reals]",
+             "List[List[Rule[x, Power[E, ProductLog[2]]]]]");
+    run_test("Solve[x Log[x] == -1/4, x, Reals]",
+             "List[List[Rule[x, Power[E, ProductLog[Rational[-1, 4]]]]], List[Rule[x, "
+             "Power[E, ProductLog[-1, Rational[-1, 4]]]]]]");
+    run_test("Solve[x Log[x] == -1, x, Reals]",
+             "List[]");
+    run_test("Solve[x Log[x] == a, x, Reals]",
+             "List[List[Rule[x, ConditionalExpression[Power[E, ProductLog[a]], "
+             "GreaterEqual[a, Times[-1, Power[E, -1]]]]]], List[Rule[x, "
+             "ConditionalExpression[Power[E, ProductLog[-1, a]], Inequality[Times[-1, "
+             "Power[E, -1]], LessEqual, a, Less, 0]]]]]");
+    run_test("Solve[x + Log[x] == 2, x, Reals]",
+             "List[List[Rule[x, ProductLog[Power[E, 2]]]]]");
+    run_test("Solve[Log[x] == x/4, x, Reals]",
+             "List[List[Rule[x, Times[-4, ProductLog[Rational[-1, 4]]]]], List[Rule[x, "
+             "Times[-4, ProductLog[-1, Rational[-1, 4]]]]]]");
+    run_test("Solve[x Log[x]^2 == 1/5, x, Reals]",
+             "List[List[Rule[x, Power[E, Times[2, ProductLog[Times[Rational[1, 2], "
+             "Power[5, Rational[-1, 2]]]]]]]], List[Rule[x, Power[E, Times[2, "
+             "ProductLog[Times[Rational[-1, 2], Power[5, Rational[-1, 2]]]]]]]], "
+             "List[Rule[x, Power[E, Times[2, ProductLog[-1, Times[Rational[-1, 2], "
+             "Power[5, Rational[-1, 2]]]]]]]]]");
+    run_test("Solve[x^x == 2, x, Reals]",
+             "List[List[Rule[x, Power[E, ProductLog[Log[2]]]]]]");
+    run_test("Solve[x^x == 1, x, Reals]",
+             "List[List[Rule[x, 1]]]");
+    run_test("Solve[x^x == 1/4, x, Reals]",
+             "List[List[Rule[x, -2]]]");
+    run_test("Solve[x^x == 1/2, x, Reals]",
+             "List[]");
+    run_test("Solve[x^x == 9/10, x, Reals]",
+             "List[List[Rule[x, Power[E, ProductLog[Log[Rational[9, 10]]]]]], "
+             "List[Rule[x, Power[E, ProductLog[-1, Log[Rational[9, 10]]]]]]]");
+    run_test("Solve[2^(x Log[x]) == 3, x, Reals]",
+             "List[List[Rule[x, Power[E, ProductLog[Times[Power[Log[2], -1], Log[3]]]]]]]");
+    run_test("Solve[x^2 == 2^x, x, Reals]",
+             "List[List[Rule[x, 2]], List[Rule[x, 4]], List[Rule[x, Times[-2, "
+             "Power[Log[2], -1], ProductLog[Times[Rational[1, 2], Log[2]]]]]]]");
+    run_test("Solve[x^4 == 4^x, x, Integers]",
+             "List[List[Rule[x, 2]], List[Rule[x, 4]]]");
+    run_test("Solve[x^3 == 3^x, x, Reals]",
+             "List[List[Rule[x, Times[-3, Power[Log[3], -1], "
+             "ProductLog[Times[Rational[-1, 3], Log[3]]]]]], List[Rule[x, 3]]]");
+    run_test("Solve[x^2 E^x == 10, x, Reals]",
+             "List[List[Rule[x, Times[2, ProductLog[Power[Rational[5, 2], Rational[1, "
+             "2]]]]]]]");
+    run_test("Solve[x^2 E^x == 1/10, x, Reals]",
+             "List[List[Rule[x, Times[2, ProductLog[Times[Rational[1, 2], Power[10, "
+             "Rational[-1, 2]]]]]]], List[Rule[x, Times[2, ProductLog[Times[Rational[-1, "
+             "2], Power[10, Rational[-1, 2]]]]]]], List[Rule[x, Times[2, ProductLog[-1, "
+             "Times[Rational[-1, 2], Power[10, Rational[-1, 2]]]]]]]]");
+    run_test("Solve[x E^(x^2) == 1, x, Reals]",
+             "List[List[Rule[x, Power[E, Times[Rational[-1, 2], ProductLog[2]]]]]]");
+    run_test("Solve[x E^(1/x) == 3, x, Reals]",
+             "List[List[Rule[x, Times[3, Power[E, ProductLog[Rational[-1, 3]]]]]], "
+             "List[Rule[x, Times[3, Power[E, ProductLog[-1, Rational[-1, 3]]]]]]]");
+    run_test("Solve[E^(3 x) == 8 x^3, x, Reals]",
+             "List[]");
+    run_test("Solve[E^x + x E^x == 0, x]",
+             "List[List[Rule[x, -1]]]");
+    run_test("Quiet[Solve[x^3 E^x == 1, x]]",
+             "List[List[Rule[x, Times[3, ProductLog[Rational[1, 3]]]]], List[Rule[x, "
+             "Times[3, ProductLog[Times[Rational[1, 3], Power[E, Times[Complex[0, "
+             "Rational[2, 3]], Pi]]]]]]], List[Rule[x, Times[3, "
+             "ProductLog[Times[Rational[1, 3], Power[E, Times[Complex[0, Rational[4, "
+             "3]], Pi]]]]]]]]");
+    run_test("Quiet[Solve[x Log[x] == I, x]]",
+             "List[List[Rule[x, Power[E, ProductLog[Complex[0, 1]]]]]]");
+}
+
 /* Roots of a cleared numerator that are poles of the equation. */
 static void test_poles_of_cleared_denominators(void) {
     run_test("Solve[(x^2 - 1)/(x - 1) == 2, x]",
@@ -1804,6 +1879,14 @@ static void test_poles_of_cleared_denominators(void) {
 /* Rationals and Primes with free unknowns, integer solutions of every sign,
  * inequalities alone, and every integer modulus. */
 static void test_domains_inequalities_modulus(void) {
+    /* the operators of a chained inequality are no parameters */
+    run_test("Quiet[Solve[1 < x^2 < 4, x, Reals]]", "List[List[]]");
+    run_test("Solve[x != 2 && 0 < x < 5, x, Integers]",
+             "List[List[Rule[x, 1]], List[Rule[x, 3]], List[Rule[x, 4]]]");
+    run_test("Solve[x^2 + y^2 < 10 && x > y > 0, {x, y}, Integers]",
+             "List[List[Rule[x, 2], Rule[y, 1]]]");
+    run_test("Solve[10 < x < 18, x, Primes]",
+             "List[List[Rule[x, 11]], List[Rule[x, 13]], List[Rule[x, 17]]]");
     run_test("Solve[x^2 + y^2 == 13, {x, y}, Primes]",
              "List[List[Rule[x, 2], Rule[y, 3]], List[Rule[x, 3], Rule[y, 2]]]");
     run_test("Solve[x^2 == 4, x, Primes]",
@@ -2467,6 +2550,7 @@ int main(void) {
     TEST(test_verify_solutions);
     TEST(test_poly_in_kernel);
     TEST(test_lambert_two_real_branches);
+    TEST(test_lambert_by_substitution);
     TEST(test_poles_of_cleared_denominators);
     TEST(test_domains_inequalities_modulus);
     TEST(test_modulus_against_enumeration);

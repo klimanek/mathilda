@@ -2532,9 +2532,13 @@ static void t_method_lincoeff(void) {
     check_all_branches(
         "DSolve`LinearCoefficients[y'[x] == (x + 2 y[x] - 4)/(2 x + y[x] - 5), y, x]",
         "y'[x] (2 x + y[x] - 5) - (x + 2 y[x] - 4)");
-    /* det == 0 (parallel) -> separable, implicit first integral */
+    /* det == 0 (parallel) -> separable; a + b Log[v] + c v == C[1] is explicit
+     * through the Lambert function, the shifted Log stays implicit */
+    check_all_branches(
+        "DSolve`LinearCoefficients[y'[x] == (x + y[x] + 1)/(2 x + 2 y[x] - 1), y, x]",
+        "y'[x] (2 x + 2 y[x] - 1) - (x + y[x] + 1)");
     check_pinned_implicit("DSolve`LinearCoefficients",
-                          "(x + y[x] + 1)/(2 x + 2 y[x] - 1)");
+                          "(x + 2 y[x] + 1)/(2 x + 4 y[x] - 1)");
 }
 static void t_lincoeff_more(void) {
     /* a second det != 0 example (previously unsolved by any deterministic method) */

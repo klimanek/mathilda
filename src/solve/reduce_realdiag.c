@@ -13,6 +13,7 @@
  * transcendental breakpoint (a multiple of Pi) does not force a decline.
  */
 #include "reduce_realdiag.h"
+#include "message.h"
 #include "reduce_realfn.h"
 #include "reduce_real_util.h"
 #include "reduce_eq.h"
@@ -627,8 +628,12 @@ static int atom_truth_general(const RAtom* a, const Expr* x, const Expr* sample)
             (Expr*[]){ expr_copy(a->poly), expr_new_integer(0) }, 2);
         Expr* rule = expr_new_function(expr_new_symbol(SYM_Rule),
             (Expr*[]){ expr_copy((Expr*)x), expr_copy((Expr*)sample) }, 2);
+        /* muted: a sample point where the equation is undefined (x^x at 0)
+         * is no question of the user's */
+        mth_msg_suppress_push();
         Expr* v = eval_and_free(expr_new_function(expr_new_symbol(SYM_ReplaceAll),
             (Expr*[]){ rel, rule }, 2));
+        mth_msg_suppress_pop();
         int r = is_true_sym(v) ? 1 : (is_false_sym(v) ? 0 : -1);
         expr_free(v);
         return r;

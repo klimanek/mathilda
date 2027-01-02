@@ -2515,6 +2515,28 @@ static void test_poles_and_parameters(void) {
              "Greater[Re[x], 0]]]");
 }
 
+/* Lambert equations by substitution: every branch, or unevaluated. */
+static void test_lambert_by_substitution(void) {
+    run_test("Reduce[x^2 == 2^x, x]",
+             "Or[And[Element[C[1], Integers], Equal[x, Times[-2, Power[Log[2], -1], "
+             "ProductLog[C[1], Times[Rational[-1, 2], Log[2]]]]]], And[Element[C[1], "
+             "Integers], Equal[x, Times[-2, Power[Log[2], -1], ProductLog[C[1], "
+             "Times[Rational[1, 2], Log[2]]]]]]]");
+    run_test("Reduce[x^2 == 2^x, x, Reals]",
+             "Or[Equal[x, Times[-2, Power[Log[2], -1], ProductLog[Times[Rational[1, 2], "
+             "Log[2]]]]], Equal[x, 2], Equal[x, 4]]");
+    run_test("Reduce[x^x == 2, x, Reals]",
+             "Equal[x, Power[E, ProductLog[Log[2]]]]");
+    run_test("Reduce[x Log[x] == a, x, Reals]",
+             "Or[And[GreaterEqual[a, Times[-1, Power[E, -1]]], Equal[x, Power[E, "
+             "ProductLog[a]]]], And[Inequality[Times[-1, Power[E, -1]], LessEqual, a, "
+             "Less, 0], Equal[x, Power[E, ProductLog[-1, a]]]]]");
+    run_test("Reduce[E^x + x E^x == 0, x]",
+             "Equal[x, -1]");
+    run_test("Head[Reduce[x Log[x] == 2, x]]",
+             "Reduce");
+}
+
 /* Rationals, Primes, Integers and a modulus. */
 static void test_domains_and_modulus(void) {
     run_test("Reduce[2 x + 3 y == 1, {x, y}, Rationals]",
@@ -2564,6 +2586,7 @@ int main(void) {
     TEST(test_cx_relations_on_real_functions);
     TEST(test_transcendental_completeness);
     TEST(test_poles_and_parameters);
+    TEST(test_lambert_by_substitution);
     TEST(test_domains_and_modulus);
     TEST(test_shared_poles_excluded);
 

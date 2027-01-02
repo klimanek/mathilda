@@ -1984,7 +1984,8 @@ static bool has_free_parameter(const Expr* e, const Expr* vars) {
     if (e->data.function.head->type == EXPR_FUNCTION
         && has_free_parameter(e->data.function.head, vars)) return true;
     for (size_t i = 0; i < e->data.function.arg_count; i++)
-        if (has_free_parameter(e->data.function.args[i], vars)) return true;
+        if (!(i % 2 == 1 && head_is(e, SYM_Inequality))       /* an operator, Less */
+            && has_free_parameter(e->data.function.args[i], vars)) return true;
     return false;
 }
 
@@ -3107,6 +3108,8 @@ static Expr* solve_point_row(const Expr* b, Expr* const* vs, size_t nv) {
 
 static Expr* solve_inequalities(const Expr* expr, const Expr* vars, const Expr* dom) {
     if (dom && dom->type == EXPR_SYMBOL && dom->data.symbol.name == SYM_Complexes) return NULL;
+    Expr* const* vs = head_is(vars, SYM_List) ? vars->data.function.args : (Expr* const*)&vars;
+    size_t nv = head_is(vars, SYM_List) ? vars->data.function.arg_count : 1;
     if (has_free_parameter(expr, vars)) return NULL;
     Expr* args[3] = { expr_copy((Expr*)expr), expr_copy((Expr*)vars),
                       expr_copy((Expr*)dom) };
@@ -3115,8 +3118,6 @@ static Expr* solve_inequalities(const Expr* expr, const Expr* vars, const Expr* 
         args[0] = eval_and_free(sv_fn2(SYM_Apply, expr_new_symbol(SYM_And), expr_copy((Expr*)expr)));
     }
     Expr* f = eval_and_free(expr_new_function(expr_new_symbol(SYM_Reduce), args, dom ? 3 : 2));
-    Expr* const* vs = head_is(vars, SYM_List) ? vars->data.function.args : (Expr* const*)&vars;
-    size_t nv = head_is(vars, SYM_List) ? vars->data.function.arg_count : 1;
     Expr* out = NULL;
     if (head_is(f, SYM_Reduce)) { expr_free(f); return NULL; }
     if (f->type == EXPR_SYMBOL && f->data.symbol.name == SYM_False) {

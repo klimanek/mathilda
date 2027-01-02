@@ -1604,6 +1604,8 @@ bool solveinv_looks_invertible(const Expr* expr, const Expr* var) {
                 if (!contains_var(base, var) && contains_var(exp_, var)) {
                     return true;
                 }
+                /* x^g(x) -- E^(Log[x] g(x)), lambert_logarithm. */
+                if (expr_eq(base, var) && contains_var(exp_, var)) return true;
             }
         }
         for (size_t i = 0; i < expr->data.function.arg_count; i++) {
@@ -1904,7 +1906,11 @@ static LambertRegion lambert_region(const Expr* z) {
     return r;
 }
 
-static Expr* peel_lambert(Expr* residual, Expr* var, SolveInvCtx* ctx) {
+static const char* ctx_dom_name(const SolveInvCtx* ctx) {
+    return (ctx->dom && ctx->dom->type == EXPR_SYMBOL) ? ctx->dom->data.symbol.name : NULL;
+}
+
+static Expr* peel_lambert_linear(Expr* residual, Expr* var, SolveInvCtx* ctx) {
     Expr* data = lambert_data(residual, var);
     if (!data) return NULL;
     const char* dn = (ctx->dom && ctx->dom->type == EXPR_SYMBOL) ? ctx->dom->data.symbol.name : NULL;
@@ -1942,6 +1948,408 @@ static Expr* peel_lambert(Expr* residual, Expr* var, SolveInvCtx* ctx) {
 }
 
 /* ------------------------------------------------------------------ *
+ *  Equations that reach the Lambert equation by an exact step.         *
+ *                                                                     *
+ *  Common exponential  p(x) E^M + q(x) E^(M + c) == 0: E^M is never 0. *
+ *                                                                     *
+ *  Powers  x^m E^(P x^n) == C  (x^2 == 2^x, x E^(x^2) == 1), m and n    *
+ *    non-zero integers: with r an m-th root of C the equation is        *
+ *    x == r E^(-P x^n/m), and then y = x^n has Q y E^(Q y) == Q r^n,     *
+ *    Q = n P/m.  So x == r E^(-W_k(Q r^n)/n), over every r and k.        *
+ *    A real x has a real r, so over the Reals the real roots r with the  *
+ *    real branches are all solutions.                                   *
+ *                                                                     *
+ *  Logarithms  (x Log[x] == c, Log[x] == x/4, x^x == 2): x == E^u with   *
+ *    u == Log[x], -Pi < Im[u] <= Pi, is exact for x != 0, and there      *
+ *    x^r == E^(r u).  Over the Reals Log[x] is real only for x > 0.      *
+ * ------------------------------------------------------------------ */
+
+static Expr* peel_lambert(Expr* residual, Expr* var, SolveInvCtx* ctx);
+
+static bool lw_is_zero(const Expr* e) {
+    return e->type == EXPR_INTEGER && e->data.integer == 0;
+}
+
+/* The exponent of the product of the exponentials of a term, or NULL. */
+static Expr* lw_exponent(const Expr* term, const Expr* var) {
+    size_t nf, nm = 0;
+    const Expr* sf = NULL;
+    Expr* const* f = lw_terms(term, SYM_Times, &nf, &sf);
+    Expr** m = malloc(sizeof(Expr*) * nf);
+    for (size_t j = 0; j < nf; j++)
+        if (lw_is_exp(f[j], var))
+            m[nm++] = mk_fn2(SYM_Times, expr_copy(f[j]->data.function.args[1]),
+                             mk_fn1(SYM_Log, expr_copy(f[j]->data.function.args[0])));
+    Expr* r = nm ? eval_and_free(expr_new_function(mk_sym(SYM_Plus), m, nm)) : NULL;
+    free(m);
+    return r;
+}
+
+static bool lw_has_exp(const Expr* e, const Expr* var) {
+    if (e->type != EXPR_FUNCTION) return false;
+    if (lw_is_exp(e, var)) return true;
+    for (size_t i = 0; i < e->data.function.arg_count; i++)
+        if (lw_has_exp(e->data.function.args[i], var)) return true;
+    return false;
+}
+
+static Expr* lambert_common_exponential(Expr* residual, Expr* var, SolveInvCtx* ctx) {
+    size_t nt;
+    const Expr* st = NULL;
+    Expr* const* t = lw_terms(residual, SYM_Plus, &nt, &st);
+    Expr* m = lw_exponent(t[nt - 1], var);
+    if (!m) return NULL;
+    Expr* q = eval_and_free(mk_fn1(SYM_Expand, mk_fn2(SYM_Times, expr_copy(residual),
+                                                      mk_pow(mk_E(), mk_neg(m)))));
+    Expr* out = NULL;
+    if (!lw_has_exp(q, var)) {
+        Expr* eq = mk_fn2("Equal", q, mk_int(0));
+        q = NULL;
+        ctx->depth++;
+        out = solve_inner_equation(eq, var, ctx);
+        ctx->depth--;
+        expr_free(eq);
+    }
+    expr_free(q);
+    return out;
+}
+
+/* var -> 1, var^k -> k for an integer k, else 0. */
+static int64_t lw_var_power(const Expr* e, const Expr* var) {
+    if (expr_eq(e, var)) return 1;
+    if (head_is(e, SYM_Power) && e->data.function.arg_count == 2
+        && expr_eq(e->data.function.args[0], var)
+        && e->data.function.args[1]->type == EXPR_INTEGER)
+        return e->data.function.args[1]->data.integer;
+    return 0;
+}
+
+/* term == k x^m E^M: multiply k, m, M into the running values, inverted when
+ * `sign` is -1.  False for another factor in x. */
+static bool lw_monomial(const Expr* term, const Expr* var, int sign,
+                        Expr** k, int64_t* m, Expr** M) {
+    size_t nf;
+    const Expr* sf = NULL;
+    Expr* const* f = lw_terms(term, SYM_Times, &nf, &sf);
+    for (size_t j = 0; j < nf; j++) {
+        int64_t e = lw_var_power(f[j], var);
+        if (e > 1000 || e < -1000) return false;
+        if (e) *m += sign * e;
+        else if (lw_is_exp(f[j], var))
+            *M = mk_fn2(SYM_Plus, *M, expr_new_function(mk_sym(SYM_Times),
+                (Expr*[]){ mk_int(sign), expr_copy(f[j]->data.function.args[1]),
+                           mk_fn1(SYM_Log, expr_copy(f[j]->data.function.args[0])) }, 3));
+        else if (contains_var(f[j], var)) return false;
+        else *k = mk_fn2(SYM_Times, *k, mk_pow(expr_copy(f[j]), mk_int(sign)));
+    }
+    return true;
+}
+
+/* Expand-ed M as P x^n + q with one integer n != 0. */
+static bool lw_one_power(const Expr* M, const Expr* var, Expr** P, int64_t* n, Expr** q) {
+    size_t nt;
+    const Expr* st = NULL;
+    Expr* const* t = lw_terms(M, SYM_Plus, &nt, &st);
+    *P = mk_int(0); *q = mk_int(0); *n = 0;
+    bool ok = true;
+    for (size_t i = 0; ok && i < nt; i++) {
+        if (!contains_var(t[i], var)) { *q = mk_fn2(SYM_Plus, *q, expr_copy(t[i])); continue; }
+        Expr* c = mk_int(1);
+        Expr* none = mk_int(0);
+        int64_t e = 0;
+        ok = lw_monomial(t[i], var, 1, &c, &e, &none) && lw_is_zero(none)
+             && e != 0 && (*n == 0 || *n == e);
+        expr_free(none);
+        *n = e;
+        *P = mk_fn2(SYM_Plus, *P, c);
+    }
+    *P = eval_and_free(*P); *q = eval_and_free(*q);
+    return ok && *n != 0 && !lw_is_zero(*P);
+}
+
+static Expr* one_row(const Expr* var, Expr* val /* consumed */) {
+    return mk_fn1("List", mk_fn1("List", mk_fn2("Rule", expr_copy((Expr*)var), eval_and_free(val))));
+}
+
+/* W_b(Z), b NULL for the principal branch. */
+static Expr* lw_branch(const Expr* b, const Expr* Z) {
+    return b ? mk_fn2("ProductLog", expr_copy((Expr*)b), expr_copy((Expr*)Z))
+             : mk_fn1("ProductLog", expr_copy((Expr*)Z));
+}
+
+static Expr* lambert_powers(Expr* residual, Expr* var, SolveInvCtx* ctx) {
+    enum { MAX_M = 16 };                     /* one row per root r is listed */
+    size_t nt, nv = 0;
+    const Expr* st = NULL;
+    Expr* const* t = lw_terms(residual, SYM_Plus, &nt, &st);
+    const Expr* vt[2] = { NULL, NULL };
+    Expr* rest = mk_int(0);
+    for (size_t i = 0; i < nt; i++) {
+        if (!contains_var(t[i], var)) { rest = mk_fn2(SYM_Plus, rest, expr_copy(t[i])); continue; }
+        if (nv < 2) vt[nv] = t[i];
+        nv++;
+    }
+    rest = eval_and_free(rest);
+    if (nv == 0 || nv > 2 || (nv == 2) != lw_is_zero(rest)) { expr_free(rest); return NULL; }
+
+    /* k x^m E^M == -rest, or == -1 for the quotient of two terms */
+    Expr *k = mk_int(1), *M = mk_int(0), *P = NULL, *q = NULL, *C = NULL, *out = NULL;
+    int64_t m = 0, n = 0;
+    if (!lw_monomial(vt[0], var, 1, &k, &m, &M)
+        || (nv == 2 && !lw_monomial(vt[1], var, -1, &k, &m, &M))
+        || m == 0 || m > MAX_M || m < -MAX_M) goto done;
+    M = eval_and_free(mk_fn1(SYM_Expand, M));
+    if (!lw_one_power(M, var, &P, &n, &q)) goto done;
+    C = eval_and_free(mk_fn1(SYM_Simplify, expr_new_function(mk_sym(SYM_Times),
+        (Expr*[]){ mk_int(-1), nv == 2 ? mk_int(1) : expr_copy(rest),
+                   mk_pow(expr_copy(k), mk_int(-1)), mk_pow(mk_E(), mk_neg(expr_copy(q))) }, 4)));
+    if (lw_is_zero(C)) goto done;
+
+    const char* dn = ctx_dom_name(ctx);
+    bool reals = dn == SYM_Reals, complexes = dn == SYM_Complexes;
+    bool pos = lw_holds("Greater", C, mk_int(0)), neg = !pos && lw_holds("Less", C, mk_int(0));
+    bool even = m % 2 == 0;
+    if (reals && !((pos || neg) && (lw_holds("Greater", P, mk_int(0))
+                                    || lw_holds("Less", P, mk_int(0))))) goto done;
+    out = empty_list();
+    if (reals && even && neg) goto done;
+    /* r0, the real root when there is one; the others are r0 E^(2 Pi I j/m) */
+    Expr* r0 = (neg && !even)
+        ? mk_neg(mk_pow(mk_neg(expr_copy(C)), mk_rat(1, m)))
+        : mk_pow(expr_copy(C), mk_rat(1, m));
+    r0 = eval_and_free(r0);
+    Expr* Ck = complexes ? mint_param(ctx) : NULL;
+    Expr* pl = mk_sym("ProductLog");
+    int64_t am = m < 0 ? -m : m;
+    for (int64_t j = 0; j < am; j++) {
+        if (reals && j != 0 && !(even && j == am / 2)) continue;
+        Expr* r = eval_and_free(mk_fn2(SYM_Times, expr_copy(r0),
+            mk_pow(mk_E(), expr_new_function(mk_sym(SYM_Times),
+                (Expr*[]){ mk_int(2), mk_I(), mk_pi(), mk_rat(j, am) }, 4))));
+        Expr* Q = eval_and_free(mk_fn2(SYM_Times, mk_rat(n, m), expr_copy(P)));
+        Expr* Z = eval_and_free(mk_fn2(SYM_Times, expr_copy(Q), mk_pow(expr_copy(r), mk_int(n))));
+        LambertRegion reg = complexes ? LW_UNKNOWN : lambert_region(Z);
+        int rows = reals && reg == LW_BELOW ? 0 : reg == LW_TWO_REAL ? 2 : 1;
+        for (int b = 0; b < rows; b++) {
+            Expr* idx = complexes ? expr_copy(Ck) : b ? mk_int(-1) : NULL;
+            Expr* w = lw_branch(idx, Z);
+            Expr* val = n == 1
+                ? mk_fn2(SYM_Times, w, mk_pow(expr_copy(Q), mk_int(-1)))
+                : mk_fn2(SYM_Times, expr_copy(r),
+                         mk_pow(mk_E(), mk_fn2(SYM_Times, mk_rat(-1, n), w)));
+            val = eval_and_free(val);
+            if (!contains_var(val, pl))      /* 4 Log[2]/Log[4] is 2 */
+                val = eval_and_free(mk_fn1(SYM_Simplify, val));
+            out = concat_lists(out, one_row(var, val));
+            expr_free(idx);
+        }
+        expr_free(r); expr_free(Q); expr_free(Z);
+    }
+    expr_free(r0); expr_free(pl);
+    if (complexes)
+        out = wrap_solutions_with_cond(out,
+            eval_and_free(mk_fn2("Element", Ck, mk_sym("Integers"))));
+    else if (!reals) emit_ifun(ctx);
+done:
+    expr_free(rest); expr_free(k); expr_free(M);
+    expr_free(P); expr_free(q); expr_free(C);
+    return out;
+}
+
+/* e with x == E^u, Log[x] == u; *log is set when a logarithm or an x^g(x) was
+ * rewritten. */
+static Expr* lw_to_log(const Expr* e, const Expr* var, const Expr* u, bool* log) {
+    if (!contains_var(e, var)) return expr_copy((Expr*)e);
+    if (expr_eq(e, var)) return mk_pow(mk_E(), expr_copy((Expr*)u));
+    size_t n = e->data.function.arg_count;
+    Expr* const* a = e->data.function.args;
+    if (head_is(e, SYM_Log) && n == 1) {
+        if (expr_eq(a[0], var)) { *log = true; return expr_copy((Expr*)u); }
+        /* Log[c x] == Log[c] + Log[x] for c > 0 */
+        Expr *c = NULL, *b = NULL;
+        if (lw_linear(a[0], var, &c, &b)) {
+            bool ok = lw_is_zero(b) && lw_holds("Greater", c, mk_int(0));
+            expr_free(b);
+            if (ok) { *log = true; return mk_fn2(SYM_Plus, mk_fn1(SYM_Log, c), expr_copy((Expr*)u)); }
+            expr_free(c);
+        }
+    }
+    if (head_is(e, SYM_Power) && n == 2 && expr_eq(a[0], var)) {
+        if (contains_var(a[1], var)) *log = true;
+        return mk_pow(mk_E(), mk_fn2(SYM_Times, expr_copy((Expr*)u), lw_to_log(a[1], var, u, log)));
+    }
+    Expr** b = malloc(sizeof(Expr*) * (n ? n : 1));
+    for (size_t i = 0; i < n; i++) b[i] = lw_to_log(a[i], var, u, log);
+    Expr* r = expr_new_function(expr_copy(e->data.function.head), b, n);
+    free(b);
+    return r;
+}
+
+/* Does e have x^g(x), a base and an exponent that both vary? */
+static bool lw_has_tower(const Expr* e, const Expr* var) {
+    if (e->type != EXPR_FUNCTION) return false;
+    if (head_is(e, SYM_Power) && e->data.function.arg_count == 2
+        && contains_var(e->data.function.args[0], var)
+        && contains_var(e->data.function.args[1], var)) return true;
+    for (size_t i = 0; i < e->data.function.arg_count; i++)
+        if (lw_has_tower(e->data.function.args[i], var)) return true;
+    return false;
+}
+
+/* k T + c == 0 with one term T in var: -c/k (new) and *T, else NULL. */
+static Expr* lw_single(const Expr* residual, const Expr* var, const Expr** T) {
+    size_t nt, nf;
+    const Expr *st = NULL, *sf = NULL, *vt = NULL;
+    Expr* const* t = lw_terms(residual, SYM_Plus, &nt, &st);
+    *T = NULL;
+    for (size_t i = 0; i < nt; i++)
+        if (contains_var(t[i], var)) { if (vt) return NULL; vt = t[i]; }
+    if (!vt) return NULL;
+    Expr* const* f = lw_terms(vt, SYM_Times, &nf, &sf);
+    for (size_t j = 0; j < nf; j++)
+        if (contains_var(f[j], var)) { if (*T) return NULL; *T = f[j]; }
+    Expr* k = eval_and_free(mk_fn2(SYM_Times, expr_copy((Expr*)vt), mk_pow(expr_copy((Expr*)*T), mk_int(-1))));
+    Expr* c = mk_fn2("Subtract", expr_copy((Expr*)residual), expr_copy((Expr*)vt));
+    return eval_and_free(mk_neg(mk_fn2(SYM_Times, c, mk_pow(k, mk_int(-1)))));
+}
+
+/* The negative real solutions of x^x == c: x^x is real there only at the
+ * integers x == -n, with |x^x| == n^-n. */
+static Expr* tower_negative_rows(const Expr* var, const Expr* c) {
+    Expr* out = empty_list();
+    for (int64_t n = 1; n < 1000; n++) {
+        Expr* v = eval_and_free(mk_pow(mk_int(-n), mk_int(-n)));
+        bool eq = lw_holds("Equal", c, expr_copy(v));
+        bool past = !eq && lw_holds("Greater", c, eval_and_free(mk_fn1("Abs", expr_copy(v))));
+        bool past2 = !eq && lw_holds("Less", c, eval_and_free(mk_neg(mk_fn1("Abs", expr_copy(v)))));
+        expr_free(v);
+        if (eq) return concat_lists(out, one_row(var, mk_int(-n)));
+        if (past || past2) break;
+    }
+    return out;
+}
+
+static bool lw_has_complex(const Expr* e) {
+    if (e->type == EXPR_SYMBOL) return e->data.symbol.name == SYM_I;
+    if (e->type != EXPR_FUNCTION) return false;
+    if (head_is(e, SYM_Complex)) return true;
+    for (size_t i = 0; i < e->data.function.arg_count; i++)
+        if (lw_has_complex(e->data.function.args[i])) return true;
+    return false;
+}
+
+/* e == L + k E^u with L linear in u: -L/k, the value of E^u there, else NULL. */
+static Expr* lw_value_of_exp(const Expr* e, const Expr* u) {
+    if (!head_is(e, SYM_Plus)) return NULL;
+    Expr *k = NULL, *L = mk_int(0);
+    bool ok = true;
+    for (size_t i = 0; ok && i < e->data.function.arg_count; i++) {
+        const Expr* t = e->data.function.args[i];
+        Expr* m = lw_has_exp(t, u) ? lw_exponent(t, u) : NULL;
+        if (!m) { ok = !lw_has_exp(t, u); L = mk_fn2(SYM_Plus, L, expr_copy((Expr*)t)); continue; }
+        ok = !k && expr_eq(m, u);
+        expr_free(m);
+        if (ok) k = eval_and_free(mk_fn2(SYM_Times, expr_copy((Expr*)t),
+                                         mk_pow(mk_E(), mk_neg(expr_copy((Expr*)u)))));
+    }
+    Expr *a = NULL, *b = NULL;
+    L = eval_and_free(mk_fn1(SYM_Expand, L));
+    if (ok && k && !contains_var(k, u) && lw_linear(L, u, &a, &b)) {
+        expr_free(a); expr_free(b);
+        return eval_and_free(mk_neg(mk_fn2(SYM_Times, L, mk_pow(k, mk_int(-1)))));
+    }
+    expr_free(L); expr_free(k);
+    return NULL;
+}
+
+static Expr* lambert_logarithm(Expr* residual, Expr* var, SolveInvCtx* ctx) {
+    const char* dn = ctx_dom_name(ctx);
+    if (dn == SYM_Complexes) return NULL;    /* the strip of Im[u] is not expressed */
+    bool reals = dn == SYM_Reals, log = false;
+    /* a family a + 2 Pi I C[k] from an outer exponential: not a real equation */
+    if (reals && lw_has_complex(residual)) return NULL;
+    Expr* u = mk_sym("Solve`LambertLog");
+    Expr* e = eval_and_free(lw_to_log(residual, var, u, &log));
+    if (!log || contains_var(e, var)) { expr_free(u); expr_free(e); return NULL; }
+
+    Expr* sols = NULL;
+    Expr* extra = NULL;
+    const Expr* T = NULL;
+    Expr* c = lw_single(e, u, &T);
+    bool tower = lw_has_tower(residual, var);
+    if (c && T && lw_is_exp(T, u) && lw_holds("Greater", T->data.function.args[0], mk_int(0))
+        && !lw_is_zero(c)) {
+        /* E^H(u) == c: H == Log[c], the other values of the logarithm are
+         * not real; c <= 0 is never reached for real H. */
+        bool pos = lw_holds("Greater", c, mk_int(0));
+        bool signknown = pos || lw_holds("Less", c, mk_int(0));
+        const Expr* T0 = NULL;
+        Expr* c0 = lw_single(residual, var, &T0);
+        bool plain = c0 && T0 && head_is(T0, SYM_Power) && expr_eq(T0->data.function.args[0], var)
+                  && expr_eq(T0->data.function.args[1], var);
+        if (!reals || (signknown && (plain || !tower))) {
+            if (reals && plain) extra = tower_negative_rows(var, c0);
+            if (reals && !pos) sols = empty_list();
+            else {
+                Expr* h = eval_and_free(mk_fn2(SYM_Plus,
+                    mk_fn2(SYM_Times, expr_copy(T->data.function.args[1]),
+                           mk_fn1(SYM_Log, expr_copy(T->data.function.args[0]))),
+                    mk_neg(mk_fn1(SYM_Log, expr_copy(c)))));
+                sols = peel_lambert(h, u, ctx);
+                expr_free(h);
+            }
+        }
+        expr_free(c0);
+    } else if (!(reals && tower)) {
+        sols = peel_lambert(e, u, ctx);
+    }
+    expr_free(c);
+    Expr* xval = lw_value_of_exp(e, u);      /* x as a linear function of u, or NULL */
+    expr_free(e);
+
+    /* x == E^u, for a u in the strip */
+    Expr* out = NULL;
+    if (sols && head_is(sols, SYM_List)) {
+        out = extra ? extra : empty_list();
+        extra = NULL;
+        for (size_t i = 0; i < sols->data.function.arg_count; i++) {
+            Expr* v = sols->data.function.args[i]->data.function.args[0]->data.function.args[1];
+            if (!reals) {
+                Expr* im = eval_and_free(mk_fn1("N", mk_fn1("Im", expr_copy(v))));
+                bool outside = lw_holds("Greater", im, mk_fn1("N", mk_pi()))
+                            || lw_holds("LessEqual", im, mk_fn1("N", mk_neg(mk_pi())));
+                expr_free(im);
+                if (outside) continue;
+            }
+            Expr* x = xval
+                ? mk_fn1(SYM_Expand, mk_fn2("ReplaceAll", expr_copy(xval),
+                                            mk_fn2("Rule", expr_copy(u), expr_copy(v))))
+                : mk_pow(mk_E(), expr_copy(v));
+            out = concat_lists(out, one_row(var, x));
+        }
+    }
+    expr_free(sols);
+    expr_free(extra);
+    expr_free(xval);
+    expr_free(u);
+    return out;
+}
+
+static Expr* peel_lambert(Expr* residual, Expr* var, SolveInvCtx* ctx) {
+    Expr* r = peel_lambert_linear(residual, var, ctx);
+    if (!r) r = lambert_common_exponential(residual, var, ctx);
+    if (!r) r = lambert_powers(residual, var, ctx);
+    if (!r) r = lambert_logarithm(residual, var, ctx);
+    if (!r && head_is(residual, SYM_Times)) {
+        /* E^(3 x) - 8 x^3, factored by the canonical form */
+        Expr* e = eval_and_free(mk_fn1(SYM_Expand, expr_copy(residual)));
+        if (head_is(e, SYM_Plus)) r = lambert_powers(e, var, ctx);
+        expr_free(e);
+    }
+    return r;
+}
+
+/* ------------------------------------------------------------------ *
  *  Exact exponential equations (solve_explog.c).                      *
  *                                                                     *
  *  c1 prod b_i^g_i(x) == c2 prod b_j^g_j(x)  (or == K) with numeric   *
@@ -1958,10 +2366,6 @@ static Expr* peel_lambert(Expr* residual, Expr* var, SolveInvCtx* ctx) {
  *      basis logarithms), else a certified numeric integer test, else   *
  *      DECLINE -- never an unproven {}.                                 *
  * ------------------------------------------------------------------ */
-
-static const char* ctx_dom_name(const SolveInvCtx* ctx) {
-    return (ctx->dom && ctx->dom->type == EXPR_SYMBOL) ? ctx->dom->data.symbol.name : NULL;
-}
 
 /* 1: v is an integer; 0: v is provably not an integer (exact non-integer
  * rational, or a number certified at 40 digits to be non-real or at distance
@@ -2310,6 +2714,16 @@ static Expr* solveinv_drive_core(Expr* equation, Expr* var,
     if (fused) {
         if (fused_orig) *fused_orig = residual; else expr_free(residual);
         residual = fused;
+    }
+
+    /* Over the Reals 2^(x Log[x]) == 3 has only the real logarithm of 3, not
+     * the family the exponential peel gives. */
+    if (ctx_dom_name(ctx) == SYM_Reals) {
+        const Expr* T = NULL;
+        Expr* c = lw_single(residual, var, &T);
+        Expr* lw = c && lw_is_exp(T, var) ? lambert_logarithm(residual, var, ctx) : NULL;
+        expr_free(c);
+        if (lw) { expr_free(residual); return lw; }
     }
 
     /* Exponentials with numeric bases: the exact, domain-aware path. */

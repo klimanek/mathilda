@@ -552,6 +552,16 @@ Attempts to solve an equation or system of equations for one or more variables.
     solved and unwound through the `Exp` peel (`Log[Root[…]]` output).
     Symbolic-coefficient **mixed** Sinh/Cosh (`Sinh[a x+b y]+Cosh[c x+d y]==0`)
     has no generator and declines (documented non-goal).
+- **Lambert equations by substitution** (`src/solve/solveinv.c`, v0.7773).
+  `x^m E^(p x^n) == c` with integers `m`, `n`: with `r` an m-th root of `c`,
+  `x == r E^(-ProductLog[k, n p r^n/m]/n)`, over every root (`|m| <= 16`).
+  Equations in `x` and `Log[x]` are solved for `u == Log[x]`, `x == E^u`, and
+  `x^x == c` as `E^(x Log[x]) == c`. Over the Reals both real branches are
+  given and the answer is complete; over the Complexes the powers give the family
+  in `C[k]`, and the logarithmic forms stay unevaluated.
+  `Solve[Log[x] == x/4, x, Reals]` is `{{x -> -4 ProductLog[-1/4]},
+  {x -> -4 ProductLog[-1, -1/4]}}`. Not covered: `x^(2 x) == 3` over the Reals,
+  `x^x == x`, a symbolic `c` with `m` other than 1 over the Reals.
 - **Modular solving.** `Solve[eqn, x, Modulus -> n]` solves an equation between
   rational functions of `x` over `Z/nZ`, for every integer `n >= 2`, returning
   `{{x -> r}, ...}` with `r` ascending in `[0, n)`: `Solve[x^2 == 2, x, Modulus -> 7]`

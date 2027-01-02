@@ -223,7 +223,7 @@ Expr** dsolve_lincoeff_try(DSolveProblem* P, size_t* nbranch) {
     } else if (a1 && b1) {
         /* explicit v(x) -> y = (v - a1 x)/b1 */
         size_t nb = 0;
-        Expr** vs = dsolve_extract_applied_bodies(R, "DSolve`lcv", &nb);
+        Expr** vs = dsolve_extract_applied_bodies(R, intern_symbol("DSolve`lcv"), &nb);
         if (vs) {
             acc = mth_xmalloc(nb * sizeof(Expr*));
             for (size_t i = 0; i < nb; i++) {
