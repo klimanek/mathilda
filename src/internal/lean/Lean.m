@@ -566,6 +566,8 @@ $statementOnly = False;  (* True (Refute.m): generators skip the certificate sea
    Integrate computed (it must be in the integration variable).  Used to
    check that Lean rejects a wrong antiderivative. *)
 $antiderivOverride = None;
+(* Likewise for the solutions Solve computed (a list of rows of rules). *)
+$solveOverride = None;
 $surdSerial = 0;
 
 (* d^(n/2) with n odd, as d^((n-1)/2) * Sqrt[d], where Sqrt[d] is written over
@@ -925,7 +927,7 @@ generate[HoldComplete[Solve[eqs_, vs_]], o_] := Module[{input = HoldForm[Solve[e
   vars = Flatten[{vs}];
   If[cons === {} || MemberQ[cons, $Failed] || !MemberQ[cons[[All, 1]], Equal] ||
      !AllTrue[vars, Head[#] === Symbol &], Return[nocert[input], Module]];
-  sol = Quiet[Solve[eqs, vs]];
+  sol = If[$solveOverride =!= None, $solveOverride, Quiet[Solve[eqs, vs]]];
   solveGen[input, cons, vars, sol, o]];
 
 (* ---------------------------------------------------------------------- *)

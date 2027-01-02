@@ -18,6 +18,7 @@
 #include "groebner.h"
 #include "internal.h"
 #include "poly.h"
+#include "solvemod_roots.h"
 #include "sym_names.h"
 #include "symtab.h"
 
@@ -35,14 +36,11 @@ static Expr* mk_list(Expr** args, size_t n) {
     return expr_new_function(mk_sym("List"), args, n);
 }
 
-/* Extract a usable small modulus from `modulus`.  Returns the value in
- * [2, SOLVEMOD_P_MAX] on success, or 0 to refuse (symbolic, non-integer,
- * BigInt, or out of range). */
-static int64_t extract_modulus(const Expr* modulus) {
-    if (!modulus || modulus->type != EXPR_INTEGER) return 0;
-    int64_t p = modulus->data.integer;
-    if (p < 2 || p > SOLVEMOD_P_MAX) return 0;
-    return p;
+/* Is `modulus` an integer >= 2? */
+static bool usable_modulus(const Expr* m) {
+    if (!m) return false;
+    if (m->type == EXPR_INTEGER) return m->data.integer >= 2;
+    return m->type == EXPR_BIGINT && mpz_sgn(m->data.bigint) > 0;
 }
 
 /* Resolve the single solve variable.  `vars` is the symbol-only spec:
@@ -61,60 +59,92 @@ static Expr* single_var(Expr* vars) {
     return NULL;
 }
 
-/* Is `residual mod p` the integer 0 when `var -> r` is substituted?  The
- * residual has integer coefficients (mod_clear_denominator clears a
- * rational one first: Mod of a Rational is not a residue). */
-static bool root_mod_p(Expr* residual, Expr* var, int64_t r, int64_t p) {
-    Expr* rule = mk_rule(expr_copy(var), mk_int(r));
-    Expr* sub = eval_and_free(internal_replace_all(
-        (Expr*[]){ expr_copy(residual), rule }, 2));
-    Expr* modded = eval_and_free(internal_mod(
-        (Expr*[]){ sub, mk_int(p) }, 2));
-    bool is_zero = (modded && modded->type == EXPR_INTEGER
-                    && modded->data.integer == 0);
-    if (modded) expr_free(modded);
-    return is_zero;
+static bool is_int(const Expr* e, int64_t v) {
+    return e && e->type == EXPR_INTEGER && e->data.integer == v;
 }
 
-/* The numerator of `residual` (owned) when its denominator is an integer
- * that is a unit mod p, so that the residual vanishes mod p exactly where
- * the numerator does: x - 1/2 mod 5 is 2 x - 1 (x == 3).  NULL when the
- * denominator is divisible by a prime factor of p (1/5 is not defined mod 5)
- * or is not an integer. */
-static Expr* mod_clear_denominator(const Expr* residual, int64_t p) {
+/* GCD[e, n] == 1: is the integer e a unit mod n? */
+static bool is_unit(const Expr* e, const Expr* n) {
+    Expr* g = eval_and_free(mk_fn2("GCD", expr_copy((Expr*)e), expr_copy((Expr*)n)));
+    bool one = is_int(g, 1);
+    expr_free(g);
+    return one;
+}
+
+/* lhs - rhs over one denominator: *num / *den (owned). */
+static void mod_split_fraction(const Expr* residual, Expr** num, Expr** den) {
     Expr* tog = eval_and_free(expr_new_function(mk_sym("Together"),
                                                 (Expr*[]){ expr_copy((Expr*)residual) }, 1));
-    Expr* den = eval_and_free(expr_new_function(mk_sym("Denominator"), (Expr*[]){ expr_copy(tog) }, 1));
-    Expr* num = NULL;
-    if (den->type == EXPR_INTEGER) {
-        Expr* g = eval_and_free(mk_fn2("GCD", expr_copy(den), mk_int(p)));
-        if (g->type == EXPR_INTEGER && g->data.integer == 1)
-            num = eval_and_free(expr_new_function(mk_sym("Numerator"), (Expr*[]){ expr_copy(tog) }, 1));
-        expr_free(g);
-    }
+    *den = eval_and_free(expr_new_function(mk_sym("Denominator"), (Expr*[]){ expr_copy(tog) }, 1));
+    *num = eval_and_free(expr_new_function(mk_sym("Numerator"), (Expr*[]){ tog }, 1));
+}
+
+/* The numerator of `residual` (borrowed) when its denominator is an integer
+ * that is a unit mod n, so that the residual vanishes mod n exactly where
+ * the numerator does: x - 1/2 mod 5 is 2 x - 1 (x == 3).  NULL when the
+ * denominator has a prime factor of n (1/5 is not defined mod 5) or is not an
+ * integer. */
+static Expr* mod_clear_denominator(const Expr* residual, const Expr* n) {
+    Expr *num, *den;
+    mod_split_fraction(residual, &num, &den);
+    if (!expr_is_integer_like(den) || !is_unit(den, n)) { expr_free(num); num = NULL; }
     expr_free(den);
-    expr_free(tog);
     return num;
 }
 
+/* The integer coefficients of the polynomial `e` in `var`, lowest first, in a
+ * malloc'ed array; NULL when it is none (a free parameter). */
+static mpz_t* integer_coefficients(const Expr* e, const Expr* var, size_t* len) {
+    Expr* l = eval_and_free(mk_fn2("CoefficientList", expr_copy((Expr*)e), expr_copy((Expr*)var)));
+    mpz_t* c = NULL;
+    *len = 0;
+    if (l->type == EXPR_FUNCTION && l->data.function.head->type == EXPR_SYMBOL
+        && l->data.function.head->data.symbol.name == SYM_List) {
+        size_t n = l->data.function.arg_count;
+        bool ok = true;
+        for (size_t i = 0; i < n && ok; i++) ok = expr_is_integer_like(l->data.function.args[i]);
+        if (ok) {
+            c = (mpz_t*)malloc((n ? n : 1) * sizeof(mpz_t));
+            for (size_t i = 0; i < n; i++) {
+                mpz_init(c[i]);
+                expr_to_mpz(l->data.function.args[i], c[i]);
+            }
+            *len = n;
+        }
+    }
+    expr_free(l);
+    return c;
+}
+
+static void free_coefficients(mpz_t* c, size_t len) {
+    for (size_t i = 0; i < len; i++) mpz_clear(c[i]);
+    free(c);
+}
+
 /* ------------------------------------------------------------------ *
- *  Modular systems: Solve[{eqns}, {vars}, Modulus -> p] over GF(p).   *
- *  Requires p PRIME (GF(p) is a field, so the Buchberger engine in     *
- *  gbmod.c applies).  Composite p is refused (single-variable composite *
- *  still works via the residue-enumeration path below).                *
+ *  Systems.  Modulo a prime p: a lexicographic Groebner basis over     *
+ *  GF(p) (gbmod.c) and back-substitution.  Modulo p^k: each solution   *
+ *  mod p^j is extended to p^(j+1) by trying its p^nvar lifts.  Modulo  *
+ *  n: the Chinese remainder theorem over the prime powers of n.        *
  * ------------------------------------------------------------------ */
 
-/* Runaway backstop: a positive-dimensional ideal over GF(p) can have up to
- * p^dim points; cap the collected set and refuse (unevaluated) rather than
- * truncate. */
-#define MODSYS_MAX_SOLS 200000
+/* Residue tuples, nvar values each. */
+typedef struct { uint64_t* v; size_t n, cap; int nvar; } ModTuples;
+
+static void tuples_push(ModTuples* t, const uint64_t* vals) {
+    if (t->n == t->cap) {
+        t->cap = t->cap ? 2 * t->cap : 16;
+        t->v = (uint64_t*)realloc(t->v, t->cap * (size_t)t->nvar * sizeof(uint64_t));
+    }
+    for (int i = 0; i < t->nvar; i++) t->v[t->n * (size_t)t->nvar + (size_t)i] = vals[i];
+    t->n++;
+}
 
 typedef struct {
     GFpPoly** gb; int ngb;
-    Expr**    var_arr; int nvar;
+    int       nvar;
     uint64_t  p;
-    Expr**    sols; int nsol, solcap;
-    uint64_t* solvals;   /* nsol * nvar, parallel to sols, for canonical sort */
+    ModTuples sols;
     bool      overflow;
 } ModSysCtx;
 
@@ -130,20 +160,21 @@ static GFpPoly* modsys_subst_higher(const GFpPoly* g, const uint64_t* values,
     return cur;
 }
 
-static void modsys_emit(ModSysCtx* c, const uint64_t* values) {
-    if (c->nsol == c->solcap) {
-        c->solcap = c->solcap ? c->solcap * 2 : 16;
-        c->sols = (Expr**)realloc(c->sols, sizeof(Expr*) * (size_t)c->solcap);
-        c->solvals = (uint64_t*)realloc(c->solvals,
-            sizeof(uint64_t) * (size_t)c->solcap * (size_t)c->nvar);
+/* The roots mod p of g, univariate in variable vi and not zero. */
+static bool modsys_roots(const GFpPoly* g, int vi, mpz_t** roots, size_t* nr) {
+    size_t len = (size_t)gfp_degree_in(g, vi) + 1;
+    mpz_t* c = (mpz_t*)malloc(len * sizeof(mpz_t));
+    for (size_t i = 0; i < len; i++) mpz_init(c[i]);
+    for (size_t t = 0; t < g->n_terms; t++) {
+        int e = g->exps[t * (size_t)g->n_vars + (size_t)vi];
+        mpz_add_ui(c[e], c[e], (unsigned long)g->coefs[t]);
     }
-    Expr** rules = (Expr**)malloc(sizeof(Expr*) * (size_t)c->nvar);
-    for (int i = 0; i < c->nvar; i++) {
-        rules[i] = mk_rule(expr_copy(c->var_arr[i]), mk_int((int64_t)values[i]));
-        c->solvals[(size_t)c->nsol * (size_t)c->nvar + (size_t)i] = values[i];
-    }
-    c->sols[c->nsol++] = mk_list(rules, (size_t)c->nvar);
-    free(rules);
+    mpz_t p;
+    mpz_init_set_ui(p, (unsigned long)g->p);
+    bool ok = solvemod_roots(c, len, p, roots, nr);
+    mpz_clear(p);
+    free_coefficients(c, len);
+    return ok;
 }
 
 /* Triangular back-substitution over GF(p): solve the last variable first
@@ -152,11 +183,11 @@ static void modsys_emit(ModSysCtx* c, const uint64_t* values) {
  * ranges over all of GF(p); the leaf verifies every generator vanishes. */
 static void modsys_rec(ModSysCtx* c, uint64_t* values, int depth) {
     if (c->overflow) return;
-    if (c->nsol > MODSYS_MAX_SOLS) { c->overflow = true; return; }
+    if (c->sols.n > SOLVEMOD_MAX_SOLS) { c->overflow = true; return; }
     if (depth == c->nvar) {
         for (int g = 0; g < c->ngb; g++)
             if (gfp_eval_full(c->gb[g], values) != 0) return;
-        modsys_emit(c, values);
+        tuples_push(&c->sols, values);
         return;
     }
     int vi = c->nvar - 1 - depth;
@@ -170,12 +201,17 @@ static void modsys_rec(ModSysCtx* c, uint64_t* values, int depth) {
         gfp_poly_free(s);
     }
     if (best) {
-        for (uint64_t r = 0; r < c->p && !c->overflow; r++)
-            if (gfp_eval_univariate(best, vi, r) == 0) {
-                values[vi] = r;
-                modsys_rec(c, values, depth + 1);
-            }
+        mpz_t* roots = NULL;
+        size_t nr = 0;
+        if (!modsys_roots(best, vi, &roots, &nr)) c->overflow = true;
         gfp_poly_free(best);
+        for (size_t i = 0; i < nr && !c->overflow; i++) {
+            values[vi] = (uint64_t)mpz_get_ui(roots[i]);
+            modsys_rec(c, values, depth + 1);
+        }
+        solvemod_roots_free(roots, nr);
+    } else if (c->p > SOLVEMOD_MAX_SOLS) {
+        c->overflow = true;
     } else {
         for (uint64_t r = 0; r < c->p && !c->overflow; r++) {   /* free variable */
             values[vi] = r;
@@ -184,130 +220,184 @@ static void modsys_rec(ModSysCtx* c, uint64_t* values, int depth) {
     }
 }
 
-/* Canonical ascending order by the value vector (x0, x1, ...). */
-static int modsys_val_cmp(ModSysCtx* c, int a, int b) {
-    for (int i = 0; i < c->nvar; i++) {
-        uint64_t va = c->solvals[(size_t)a * (size_t)c->nvar + (size_t)i];
-        uint64_t vb = c->solvals[(size_t)b * (size_t)c->nvar + (size_t)i];
-        if (va != vb) return va < vb ? -1 : 1;
+/* The solutions mod the prime p of the system eq[] (integer coefficients). */
+static bool modsys_prime(GBPoly* const* eq, int m, int nvar, uint64_t p, ModTuples* out) {
+    GFpPoly** F = (GFpPoly**)malloc(sizeof(GFpPoly*) * (size_t)(m > 0 ? m : 1));
+    int nF = 0;
+    for (int i = 0; i < m; i++) {
+        GFpPoly* gp = gfp_from_gbpoly(eq[i], GB_ORDER_LEX, p);
+        if (gp && !gfp_poly_is_zero(gp)) F[nF++] = gp;
+        else if (gp) gfp_poly_free(gp);
     }
+    size_t nG = 0;
+    GFpPoly** G = nF ? gfp_buchberger(F, (size_t)nF, &nG) : NULL;
+    for (int i = 0; i < nF; i++) gfp_poly_free(F[i]);
+    free(F);
+    ModSysCtx c;
+    c.gb = G; c.ngb = (int)nG; c.nvar = nvar; c.p = p; c.overflow = false;
+    c.sols = (ModTuples){ NULL, 0, 0, nvar };
+    bool unit = false;          /* a non-zero constant generator: no solution */
+    for (size_t i = 0; i < nG && !unit; i++)
+        unit = gfp_poly_is_constant(G[i]) && !gfp_poly_is_zero(G[i]);
+    if (!unit) {
+        uint64_t* values = (uint64_t*)calloc((size_t)nvar, sizeof(uint64_t));
+        modsys_rec(&c, values, 0);
+        free(values);
+    }
+    if (G) gfp_basis_free(G, nG);
+    if (c.overflow) { free(c.sols.v); return false; }
+    *out = c.sols;
+    return true;
+}
+
+/* The solutions mod q p among the p^nvar lifts of each solution mod q. */
+static bool modsys_lift(GBPoly* const* eq, int m, uint64_t q, uint64_t p, ModTuples* t) {
+    int nv = t->nvar;
+    double lifts = 1.0;
+    for (int i = 0; i < nv; i++) lifts *= (double)p;
+    if (lifts * (double)t->n > 1e7) return false;
+    GFpPoly** F = (GFpPoly**)malloc(sizeof(GFpPoly*) * (size_t)(m > 0 ? m : 1));
+    for (int i = 0; i < m; i++) F[i] = gfp_from_gbpoly(eq[i], GB_ORDER_LEX, q * p);
+    ModTuples out = { NULL, 0, 0, nv };
+    uint64_t* d = (uint64_t*)calloc((size_t)nv, sizeof(uint64_t));
+    uint64_t* x = (uint64_t*)malloc((size_t)nv * sizeof(uint64_t));
+    for (size_t s = 0; s < t->n && out.n <= SOLVEMOD_MAX_SOLS; s++) {
+        for (bool more = true; more;) {
+            for (int i = 0; i < nv; i++) x[i] = t->v[s * (size_t)nv + (size_t)i] + q * d[i];
+            bool zero = true;
+            for (int i = 0; i < m && zero; i++) zero = gfp_eval_full(F[i], x) == 0;
+            if (zero) tuples_push(&out, x);
+            more = false;                                   /* odometer */
+            for (int i = 0; i < nv && !more; i++) {
+                if (++d[i] < p) more = true;
+                else d[i] = 0;
+            }
+        }
+    }
+    free(d); free(x);
+    for (int i = 0; i < m; i++) gfp_poly_free(F[i]);
+    free(F);
+    free(t->v);
+    *t = out;
+    return out.n <= SOLVEMOD_MAX_SOLS;
+}
+
+/* Combine solutions a mod A and b mod B, gcd(A, B) == 1, into a (mod A B). */
+static bool modsys_crt(ModTuples* a, uint64_t A, const ModTuples* b, uint64_t B) {
+    if ((double)a->n * (double)b->n > (double)SOLVEMOD_MAX_SOLS) return false;
+    mpz_t ma, mb;
+    mpz_init_set_ui(ma, (unsigned long)A);
+    mpz_init_set_ui(mb, (unsigned long)B);
+    mpz_invert(ma, ma, mb);
+    uint64_t inv = (uint64_t)mpz_get_ui(ma);                /* A^-1 mod B */
+    mpz_clear(ma);
+    mpz_clear(mb);
+    int nv = a->nvar;
+    ModTuples out = { NULL, 0, 0, nv };
+    uint64_t* x = (uint64_t*)malloc((size_t)nv * sizeof(uint64_t));
+    for (size_t i = 0; i < a->n; i++)
+        for (size_t j = 0; j < b->n; j++) {
+            for (int k = 0; k < nv; k++) {
+                uint64_t u = a->v[i * (size_t)nv + (size_t)k], w = b->v[j * (size_t)nv + (size_t)k];
+                x[k] = u + A * ((w + B - u % B) % B * inv % B);
+            }
+            tuples_push(&out, x);
+        }
+    free(x);
+    free(a->v);
+    *a = out;
+    return true;
+}
+
+static int g_sort_nvar;     /* tuple length for the comparison below */
+static int tuple_cmp(const void* a, const void* b) {
+    const uint64_t *x = (const uint64_t*)a, *y = (const uint64_t*)b;
+    for (int i = 0; i < g_sort_nvar; i++)
+        if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
     return 0;
 }
 
-/* Solve a polynomial system over GF(p).  `equations` is List/And of Equal (or
- * a single Equal); `vars` is a List of >= 1 distinct symbols; p is prime.
- * Returns {{v -> r, ...}, ...} (r in [0, p)), {} if inconsistent, or NULL to
- * refuse (non-polynomial, denominator pole mod p, or overflow). */
-static Expr* solvemod_solve_system(Expr* equations, Expr* vars, int64_t p) {
-    if (!gfp_is_prime((uint64_t)p)) return NULL;   /* GF(p) needs a prime field */
-
+/* Solve a polynomial system mod n < 2^31.  `equations` is List/And of Equal
+ * (or a single Equal); `vars` is a List of >= 1 distinct symbols.  Returns
+ * {{v -> r, ...}, ...} (r in [0, n)) in ascending order, {} if inconsistent,
+ * or NULL to refuse (non-polynomial, a free parameter, a denominator that is
+ * no unit, too many solutions). */
+static Expr* solvemod_solve_system(Expr* equations, Expr* vars, const Expr* modulus) {
+    if (modulus->type != EXPR_INTEGER || modulus->data.integer >= INT64_C(2147483648)) return NULL;
+    uint64_t n = (uint64_t)modulus->data.integer;
     if (!vars || vars->type != EXPR_FUNCTION
         || vars->data.function.head->type != EXPR_SYMBOL
         || vars->data.function.head->data.symbol.name != SYM_List) return NULL;
-    int n = (int)vars->data.function.arg_count;
-    if (n < 1) return NULL;
+    int nv = (int)vars->data.function.arg_count;
+    if (nv < 1) return NULL;
     Expr** var_arr = vars->data.function.args;
-    for (int j = 0; j < n; j++)
+    for (int j = 0; j < nv; j++) {
         if (var_arr[j]->type != EXPR_SYMBOL) return NULL;
-    for (int a = 0; a < n; a++)
-        for (int b = a + 1; b < n; b++)
-            if (var_arr[a]->data.symbol.name == var_arr[b]->data.symbol.name) return NULL;
+        for (int k = 0; k < j; k++)
+            if (var_arr[j]->data.symbol.name == var_arr[k]->data.symbol.name) return NULL;
+    }
 
-    /* Equation array. */
-    Expr* single_holder[1];
-    Expr** eq_arr; int m;
-    if (equations->type == EXPR_FUNCTION
-        && equations->data.function.head->type == EXPR_SYMBOL
-        && (equations->data.function.head->data.symbol.name == SYM_List
-            || equations->data.function.head->data.symbol.name == SYM_And)) {
+    Expr* one[1] = { equations };
+    Expr** eq_arr = one;
+    int m = 1;
+    const char* h = equations->type == EXPR_FUNCTION && equations->data.function.head->type == EXPR_SYMBOL
+                  ? equations->data.function.head->data.symbol.name : NULL;
+    if (h == SYM_List || h == SYM_And) {
         eq_arr = equations->data.function.args;
         m = (int)equations->data.function.arg_count;
-    } else if (equations->type == EXPR_FUNCTION
-        && equations->data.function.head->type == EXPR_SYMBOL
-        && equations->data.function.head->data.symbol.name == SYM_Equal) {
-        single_holder[0] = equations; eq_arr = single_holder; m = 1;
-    } else {
-        return NULL;
     }
-
-    /* Build the GF(p) polynomial system: residual = Expand(lhs - rhs), to a
-     * rational GBPoly (gb_from_expr), reduced into GF(p) (gfp_from_gbpoly). */
-    GFpPoly** F = (GFpPoly**)malloc(sizeof(GFpPoly*) * (size_t)(m > 0 ? m : 1));
-    int nF = 0; bool ok = true;
+    GBPoly** eq = (GBPoly**)malloc(sizeof(GBPoly*) * (size_t)(m > 0 ? m : 1));
+    int ne = 0;
+    bool ok = true;
     for (int i = 0; i < m && ok; i++) {
-        Expr* eq = eq_arr[i];
-        if (eq->type != EXPR_FUNCTION
-            || eq->data.function.head->type != EXPR_SYMBOL
-            || eq->data.function.head->data.symbol.name != SYM_Equal
-            || eq->data.function.arg_count != 2) { ok = false; break; }
-        Expr* diff = mk_fn2("Plus", expr_copy(eq->data.function.args[0]),
-                            mk_fn2("Times", mk_int(-1), expr_copy(eq->data.function.args[1])));
-        Expr* resid = eval_and_free(internal_expand((Expr*[]){ diff }, 1));
-        GBPoly* g = gb_from_expr(resid, var_arr, n, GB_ORDER_LEX, 0, NULL);
-        expr_free(resid);
-        if (!g) { ok = false; break; }                    /* non-polynomial */
-        GFpPoly* gp = gfp_from_gbpoly(g, GB_ORDER_LEX, (uint64_t)p);
-        gb_poly_free(g);
-        if (!gp) { ok = false; break; }                   /* denominator pole mod p */
-        if (!gfp_poly_is_zero(gp)) F[nF++] = gp; else gfp_poly_free(gp);
-    }
-    if (!ok) {
-        for (int i = 0; i < nF; i++) gfp_poly_free(F[i]);
-        free(F);
-        return NULL;
+        Expr* e = eq_arr[i];
+        ok = e->type == EXPR_FUNCTION && e->data.function.head->type == EXPR_SYMBOL
+          && e->data.function.head->data.symbol.name == SYM_Equal && e->data.function.arg_count == 2;
+        if (!ok) break;
+        Expr* diff = eval_and_free(mk_fn2("Plus", expr_copy(e->data.function.args[0]),
+                            mk_fn2("Times", mk_int(-1), expr_copy(e->data.function.args[1]))));
+        Expr* num = mod_clear_denominator(diff, modulus);
+        expr_free(diff);
+        if (num) num = eval_and_free(internal_expand(&num, 1));
+        GBPoly* g = num ? gb_from_expr(num, var_arr, nv, GB_ORDER_LEX, 0, NULL) : NULL;
+        if (num) expr_free(num);
+        if (g) eq[ne++] = g; else ok = false;
     }
 
-    /* All residuals vanished mod p -> every point is a solution: enumerate
-     * GF(p)^n (guarded by the overflow cap). */
-    size_t nG = 0;
-    GFpPoly** G;
-    if (nF == 0) { G = NULL; nG = 0; }
-    else G = gfp_buchberger(F, (size_t)nF, &nG);
-    for (int i = 0; i < nF; i++) gfp_poly_free(F[i]);
-    free(F);
-
-    /* Unit ideal (a nonzero constant generator) -> no solutions -> {}. */
-    for (size_t i = 0; i < nG; i++) {
-        if (gfp_poly_is_constant(G[i]) && !gfp_poly_is_zero(G[i])) {
-            gfp_basis_free(G, nG);
-            return mk_list(NULL, 0);
-        }
+    /* prime power by prime power (trial division: n < 2^31) */
+    ModTuples all = { NULL, 0, 0, nv };
+    uint64_t done = 1, rest = n;
+    for (uint64_t p = 2; ok && rest > 1; p++) {
+        if (p * p > rest) p = rest;
+        if (rest % p != 0) continue;
+        ModTuples t = { NULL, 0, 0, nv };
+        ok = modsys_prime(eq, ne, nv, p, &t);
+        uint64_t q = p;
+        for (rest /= p; rest % p == 0; rest /= p, q *= p)
+            if (ok) ok = modsys_lift(eq, ne, q, p, &t);
+        if (ok && done > 1) ok = modsys_crt(&all, done, &t, q);
+        else if (ok) { all = t; t.v = NULL; }
+        free(t.v);
+        done *= q;
     }
+    for (int i = 0; i < ne; i++) gb_poly_free(eq[i]);
+    free(eq);
+    if (!ok) { free(all.v); return NULL; }
 
-    ModSysCtx c;
-    c.gb = G; c.ngb = (int)nG;
-    c.var_arr = var_arr; c.nvar = n;
-    c.p = (uint64_t)p;
-    c.sols = NULL; c.nsol = 0; c.solcap = 0; c.solvals = NULL; c.overflow = false;
-
-    uint64_t* values = (uint64_t*)calloc((size_t)n, sizeof(uint64_t));
-    modsys_rec(&c, values, 0);
-    free(values);
-    gfp_basis_free(G, nG);
-
-    if (c.overflow) {
-        for (int i = 0; i < c.nsol; i++) expr_free(c.sols[i]);
-        free(c.sols); free(c.solvals);
-        return NULL;
+    g_sort_nvar = nv;
+    if (all.n > 1) qsort(all.v, all.n, (size_t)nv * sizeof(uint64_t), tuple_cmp);
+    Expr** rows = (Expr**)malloc(sizeof(Expr*) * (all.n ? all.n : 1));
+    Expr** rules = (Expr**)malloc(sizeof(Expr*) * (size_t)nv);
+    for (size_t i = 0; i < all.n; i++) {
+        for (int j = 0; j < nv; j++)
+            rules[j] = mk_rule(expr_copy(var_arr[j]),
+                               mk_int((int64_t)all.v[i * (size_t)nv + (size_t)j]));
+        rows[i] = mk_list(rules, (size_t)nv);
     }
-
-    /* Sort tuples into canonical ascending order (selection sort over a small
-     * index set; solution counts here are modest). */
-    int* order = (int*)malloc(sizeof(int) * (size_t)(c.nsol > 0 ? c.nsol : 1));
-    for (int i = 0; i < c.nsol; i++) order[i] = i;
-    for (int i = 0; i + 1 < c.nsol; i++) {
-        int pick = i;
-        for (int j = i + 1; j < c.nsol; j++)
-            if (modsys_val_cmp(&c, order[j], order[pick]) < 0) pick = j;
-        if (pick != i) { int t = order[i]; order[i] = order[pick]; order[pick] = t; }
-    }
-    Expr** sorted = (Expr**)malloc(sizeof(Expr*) * (size_t)(c.nsol > 0 ? c.nsol : 1));
-    for (int i = 0; i < c.nsol; i++) sorted[i] = c.sols[order[i]];
-    free(order);
-    Expr* result = mk_list(sorted, (size_t)c.nsol);
-    free(sorted);
-    free(c.sols);
-    free(c.solvals);
+    Expr* result = mk_list(rows, all.n);
+    free(rules);
+    free(rows);
+    free(all.v);
     return result;
 }
 
@@ -357,17 +447,17 @@ static bool modineq_split(Expr* e, Expr*** eqs, int* neq, Expr*** nes, int* nne,
 /* The relation rel (Equal or Unequal) at the residue assignment `rules`:
  * 1 holds, 0 fails, -1 undecided (a denominator that vanishes mod p, or a
  * residual that is not a residue). */
-static int modineq_holds(const Expr* rel, Expr* rules, int64_t p) {
+static int modineq_holds(const Expr* rel, Expr* rules, const Expr* p) {
     Expr* diff = mk_fn2("Plus", expr_copy(rel->data.function.args[0]),
                         mk_fn2("Times", mk_int(-1), expr_copy(rel->data.function.args[1])));
     Expr* sub = eval_and_free(internal_replace_all((Expr*[]){ eval_and_free(diff), expr_copy(rules) }, 2));
     Expr* num = mod_clear_denominator(sub, p);
     expr_free(sub);
     if (!num) return -1;
-    Expr* m = eval_and_free(internal_mod((Expr*[]){ num, mk_int(p) }, 2));
+    Expr* m = eval_and_free(internal_mod((Expr*[]){ num, expr_copy((Expr*)p) }, 2));
     int r = -1;
-    if (m && m->type == EXPR_INTEGER) {
-        bool zero = m->data.integer == 0;
+    if (m && expr_is_integer_like(m)) {
+        bool zero = is_int(m, 0);
         r = is_head_sym(rel, SYM_Equal) ? zero : !zero;
     }
     if (m) expr_free(m);
@@ -376,10 +466,12 @@ static int modineq_holds(const Expr* rel, Expr* rules, int64_t p) {
 
 /* Every residue tuple of the variables, in ascending order, as rule lists;
  * NULL past the cap. */
-static Expr* modineq_all_points(Expr** var_arr, int n, int64_t p) {
+static Expr* modineq_all_points(Expr** var_arr, int n, const Expr* modulus) {
+    if (modulus->type != EXPR_INTEGER) return NULL;
+    int64_t p = modulus->data.integer;
     double total = 1.0;
     for (int i = 0; i < n; i++) total *= (double)p;
-    if (total > (double)MODSYS_MAX_SOLS) return NULL;
+    if (total > (double)SOLVEMOD_MAX_SOLS) return NULL;
     size_t N = (size_t)total;
     Expr** sols = (Expr**)malloc(sizeof(Expr*) * (N ? N : 1));
     int64_t* val = (int64_t*)calloc((size_t)n, sizeof(int64_t));
@@ -403,7 +495,7 @@ static Expr* modineq_all_points(Expr** var_arr, int n, int64_t p) {
  * alone (every residue tuple when there are none), then the solutions where
  * every inequation holds.  NULL to refuse. */
 static Expr* solvemod_with_inequations(Expr** eqs, int neq, Expr** nes, int nne,
-                                       Expr* vars, Expr* dom, Expr* modulus, int64_t p) {
+                                       Expr* vars, Expr* dom, Expr* modulus) {
     Expr** var_arr; int n;
     Expr* one[1];
     if (vars->type == EXPR_SYMBOL) { one[0] = vars; var_arr = one; n = 1; }
@@ -413,13 +505,11 @@ static Expr* solvemod_with_inequations(Expr** eqs, int neq, Expr** nes, int nne,
     } else return NULL;
     for (int i = 0; i < n; i++) if (var_arr[i]->type != EXPR_SYMBOL) return NULL;
 
+    /* One variable: the first equation alone, the others tested below. */
     Expr* base = NULL;
-    if (neq == 0 || n == 1) {
-        /* one variable: test every residue against the equations too */
-        base = modineq_all_points(var_arr, n, p);
-    } else {
+    if (neq > 0) {
         Expr* sys = NULL;
-        if (neq == 1) sys = expr_copy(eqs[0]);
+        if (neq == 1 || n == 1) sys = expr_copy(eqs[0]);
         else {
             Expr** cp = (Expr**)malloc(sizeof(Expr*) * (size_t)neq);
             for (int i = 0; i < neq; i++) cp[i] = expr_copy(eqs[i]);
@@ -428,7 +518,16 @@ static Expr* solvemod_with_inequations(Expr** eqs, int neq, Expr** nes, int nne,
         }
         base = solvemod_solve_modular(sys, vars, dom, modulus);
         expr_free(sys);
+        if (!base) return NULL;
+        /* {{}}: every residue solves it */
+        if (is_head_sym(base, SYM_List) && base->data.function.arg_count == 1
+            && is_head_sym(base->data.function.args[0], SYM_List)
+            && base->data.function.args[0]->data.function.arg_count == 0) {
+            expr_free(base);
+            base = NULL;
+        }
     }
+    if (!base) base = modineq_all_points(var_arr, n, modulus);
     if (!base || !is_head_sym(base, SYM_List)) { if (base) expr_free(base); return NULL; }
 
     size_t nb = base->data.function.arg_count, k = 0;
@@ -442,12 +541,12 @@ static Expr* solvemod_with_inequations(Expr** eqs, int neq, Expr** nes, int nne,
             break;
         }
         bool hold = true;
-        for (int j = 0; j < neq && hold && ok && (n == 1 || neq == 0); j++) {
-            int h = modineq_holds(eqs[j], rules, p);
+        for (int j = 1; j < neq && hold && ok && n == 1; j++) {
+            int h = modineq_holds(eqs[j], rules, modulus);
             if (h < 0) ok = false; else hold = h == 1;
         }
         for (int j = 0; j < nne && hold && ok; j++) {
-            int h = modineq_holds(nes[j], rules, p);
+            int h = modineq_holds(nes[j], rules, modulus);
             if (h < 0) ok = false; else hold = h == 1;
         }
         if (ok && hold) keep[k++] = expr_copy(rules);
@@ -468,8 +567,7 @@ Expr* solvemod_solve_modular(Expr* equation, Expr* vars, Expr* dom,
     (void)dom;  /* Modulus overrides any domain. */
     if (!equation || !vars) return NULL;
 
-    int64_t p = extract_modulus(modulus);
-    if (p == 0) return NULL;                 /* bad / out-of-range modulus */
+    if (!usable_modulus(modulus)) return NULL;
 
     /* An inequation among the conjuncts (or a conjunction in one variable):
      * the equations solved alone, then filtered exactly. */
@@ -481,7 +579,7 @@ Expr* solvemod_solve_modular(Expr* equation, Expr* vars, Expr* dom,
         Expr* out = NULL;
         bool split = modineq_split(equation, &eqs, &neq, &nes, &nne, &cap);
         if (split && (nne > 0 || single_var(vars)))
-            out = solvemod_with_inequations(eqs, neq, nes, nne, vars, dom, modulus, p);
+            out = solvemod_with_inequations(eqs, neq, nes, nne, vars, dom, modulus);
         for (int i = 0; i < nne; i++) expr_free(nes[i]);
         free(eqs);
         free(nes);
@@ -489,7 +587,7 @@ Expr* solvemod_solve_modular(Expr* equation, Expr* vars, Expr* dom,
     }
 
     Expr* var = single_var(vars);
-    if (!var) return solvemod_solve_system(equation, vars, p);  /* system over GF(p) */
+    if (!var) return solvemod_solve_system(equation, vars, modulus);
 
     /* Require an explicit equation lhs == rhs. */
     if (equation->type != EXPR_FUNCTION
@@ -506,50 +604,64 @@ Expr* solvemod_solve_modular(Expr* equation, Expr* vars, Expr* dom,
         expr_copy(lhs),
         mk_fn2("Times", mk_int(-1), expr_copy(rhs))));
 
-    /* Only polynomial equations are solvable by residue enumeration. */
-    if (!is_polynomial(residual, &var, 1)) {
-        expr_free(residual);
-        return NULL;
-    }
-    /* Rational coefficients: the residual vanishes mod p where its numerator
-     * does, when the common denominator is a unit mod p; otherwise the
-     * equation is not defined mod p and Solve stays unevaluated. */
-    {
-        Expr* num = mod_clear_denominator(residual, p);
-        expr_free(residual);
-        if (!num) return NULL;
-        residual = num;
-    }
-
-    /* Constant residual (no var): 0 mod p -> tautology {{}}, else {}. */
-    if (!contains_any_symbol_from(residual, var)) {
-        Expr* modded = eval_and_free(internal_mod(
-            (Expr*[]){ expr_copy(residual), mk_int(p) }, 2));
-        bool zero = (modded && modded->type == EXPR_INTEGER
-                     && modded->data.integer == 0);
-        if (modded) expr_free(modded);
-        expr_free(residual);
-        if (zero) {
-            Expr* empty = mk_list(NULL, 0);
-            return mk_list((Expr*[]){ empty }, 1);
-        }
-        return mk_list(NULL, 0);
-    }
-
-    /* Enumerate residues 0 .. p-1 and collect the roots (ascending). */
-    Expr** sols = (Expr**)malloc(sizeof(Expr*) * (size_t)p);
-    size_t nsol = 0;
-    for (int64_t r = 0; r < p; r++) {
-        if (root_mod_p(residual, var, r, p)) {
-            Expr* rule = mk_rule(expr_copy(var), mk_int(r));
-            sols[nsol++] = mk_list((Expr*[]){ rule }, 1);
-        }
-    }
+    /* num/den vanishes mod n where num does and den is a unit: 1/x == 3 mod 7
+     * is 1 - 3 x == 0.  A constant denominator that is no unit (x/2 mod 4)
+     * leaves the equation undefined, and Solve unevaluated. */
+    Expr *num, *den, *out = NULL;
+    mod_split_fraction(residual, &num, &den);
     expr_free(residual);
-
-    Expr* result = mk_list(sols, nsol);
-    free(sols);
-    return result;
+    mpz_t *cn = NULL, *cd = NULL;
+    size_t ln = 0, ld = 0;
+    if (is_polynomial(num, &var, 1) && is_polynomial(den, &var, 1)) {
+        cn = integer_coefficients(num, var, &ln);
+        cd = integer_coefficients(den, var, &ld);
+    }
+    expr_free(num);
+    expr_free(den);
+    mpz_t n, v, g;
+    mpz_init(n); mpz_init(v); mpz_init(g);
+    expr_to_mpz(modulus, n);
+    if (cn && cd) {
+        mpz_gcd(g, ld ? cd[0] : n, n);
+        bool zero = true;
+        for (size_t i = 0; i < ln && zero; i++) zero = mpz_divisible_p(cn[i], n) != 0;
+        mpz_t* roots = NULL;
+        size_t nr = 0;
+        if (ld <= 1 && mpz_cmp_ui(g, 1) != 0) {
+            /* undefined mod n */
+        } else if (zero) {
+            /* identically zero: every residue, {{}}, without poles */
+            if (ld <= 1) {
+                Expr* empty = mk_list(NULL, 0);
+                out = mk_list(&empty, 1);
+            }
+        } else if (solvemod_roots(cn, ln, n, &roots, &nr)) {
+            Expr** sols = (Expr**)malloc(sizeof(Expr*) * (nr ? nr : 1));
+            size_t k = 0;
+            for (size_t i = 0; i < nr; i++) {
+                if (ld > 1) {
+                    mpz_set_ui(v, 0);
+                    for (size_t j = ld; j-- > 0;) {
+                        mpz_mul(v, v, roots[i]);
+                        mpz_add(v, v, cd[j]);
+                        mpz_mod(v, v, n);
+                    }
+                    mpz_gcd(g, v, n);
+                    if (mpz_cmp_ui(g, 1) != 0) continue;
+                }
+                Expr* rule = mk_rule(expr_copy(var),
+                    expr_bigint_normalize(expr_new_bigint_from_mpz(roots[i])));
+                sols[k++] = mk_list(&rule, 1);
+            }
+            out = mk_list(sols, k);
+            free(sols);
+            solvemod_roots_free(roots, nr);
+        }
+    }
+    mpz_clear(n); mpz_clear(v); mpz_clear(g);
+    if (cn) free_coefficients(cn, ln);
+    if (cd) free_coefficients(cd, ld);
+    return out;
 }
 
 /* ------------------------------------------------------------------ *
@@ -571,8 +683,8 @@ void solvemod_init(void) {
     symtab_set_docstring("Solve`SolveModular",
         "Solve`SolveModular[eqn, var, p]\n"
         "\tInternal: solves a single-variable polynomial equation eqn\n"
-        "\tfor var over Z/pZ by residue enumeration, returning\n"
-        "\t{{var -> r}, ...} with r ascending in [0, p).  Refuses\n"
-        "\t(returns unevaluated) for systems, non-polynomial residuals,\n"
-        "\tor a modulus outside [2, 100000].");
+        "\tfor var over Z/pZ, returning {{var -> r}, ...} with r\n"
+        "\tascending in [0, p), for any integer p >= 2.  Refuses\n"
+        "\t(returns unevaluated) for residuals that are not rational\n"
+        "\tfunctions with integer coefficients.");
 }

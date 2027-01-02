@@ -2265,6 +2265,18 @@ static Expr* peel_explog(Expr* residual, Expr* var, SolveInvCtx* ctx, bool* hand
     return NULL;
 }
 
+/* Does `e` contain an infinite or undefined value? */
+static bool contains_infinity(const Expr* e) {
+    if (e->type == EXPR_SYMBOL)
+        return e->data.symbol.name == SYM_Infinity || e->data.symbol.name == SYM_ComplexInfinity
+            || e->data.symbol.name == SYM_Indeterminate;
+    if (e->type != EXPR_FUNCTION) return false;
+    if (head_is(e, SYM_DirectedInfinity)) return true;
+    for (size_t i = 0; i < e->data.function.arg_count; i++)
+        if (contains_infinity(e->data.function.args[i])) return true;
+    return false;
+}
+
 static Expr* solveinv_drive_core(Expr* equation, Expr* var,
                                  SolveInvCtx* ctx, Expr** fused_orig) {
     if (!equation || !var || !ctx) return NULL;
@@ -2369,7 +2381,12 @@ static Expr* solveinv_drive_core(Expr* equation, Expr* var,
     /* Dispatch peel. */
     Branch branches[4] = {0};
     size_t nb = 0;
-    if (!fn(iso.g, iso.new_rhs, var, ctx, branches, &nb) || nb == 0) {
+    /* muted: the inverse of a value never taken is infinite (Csc[x] == 0),
+     * and such a branch is dropped below */
+    mth_msg_suppress_push();
+    bool peeled = fn(iso.g, iso.new_rhs, var, ctx, branches, &nb);
+    mth_msg_suppress_pop();
+    if (!peeled || nb == 0) {
         expr_free(iso.g); expr_free(iso.new_rhs);
         return NULL;
     }
@@ -2394,7 +2411,10 @@ static Expr* solveinv_drive_core(Expr* equation, Expr* var,
          * solutions: ArcSin[x] == 2 (2 is outside ArcSin's range) and
          * Log[x] == 2 I Pi give {}, not x -> Undefined (audit Solve#2). */
         Expr* bc = branches[i].condition;
-        if (bc && bc->type == EXPR_SYMBOL && bc->data.symbol.name == SYM_False) {
+        /* Likewise a value the function never takes, where its inverse is
+         * infinite: Tan[x] == I (ArcTan[I] is I Infinity). */
+        if ((bc && bc->type == EXPR_SYMBOL && bc->data.symbol.name == SYM_False)
+            || (branches[i].inner_eq && contains_infinity(branches[i].inner_eq))) {
             any_success = true;
             if (!aggregate) aggregate = expr_new_function(mk_sym("List"), NULL, 0);
             continue;

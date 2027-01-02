@@ -13,6 +13,7 @@
  */
 #include "reduce.h"
 #include "solve_canon.h"   /* Element conditions as the domain */
+#include "solve_restrict.h"  /* answers restricted to the Rationals or the Primes */
 #include "solve_surd.h"    /* Surd[g, n]: the real root under an Exists */
 #include "stack_guard.h"
 #include "reduce_form.h"
@@ -258,6 +259,46 @@ static bool reduce_is_polynomial_in(const Expr* e, const Expr* var) {
     bool yes = q->type == EXPR_SYMBOL && q->data.symbol.name == SYM_True;
     expr_free(q);
     return yes;
+}
+
+/* The statement of the Reduce call `res` with the poles that its denominators
+ * hide made explicit (solve_canon_clear_poles), or NULL.  Over the Complexes
+ * every denominator counts.  An ordering inequality or another domain means the
+ * real or the Diophantine engines, which exclude the poles of a rational
+ * function themselves but for a factor cancelled beforehand; over the Reals a
+ * transcendental equation goes to Solve and needs them all. */
+static bool reduce_is_domain_symbol(const Expr* e);
+
+static bool reduce_has_ordering(const Expr* e) {
+    if (e->type != EXPR_FUNCTION) return false;
+    if (is_head(e, SYM_Less) || is_head(e, SYM_LessEqual) || is_head(e, SYM_Greater)
+        || is_head(e, SYM_GreaterEqual) || is_head(e, SYM_Inequality)) return true;
+    for (size_t i = 0; i < e->data.function.arg_count; i++)
+        if (reduce_has_ordering(e->data.function.args[i])) return true;
+    return false;
+}
+
+static Expr* reduce_clear_poles(const Expr* res) {
+    const Expr* stmt = res->data.function.args[0];
+    const Expr* vars = res->data.function.args[1];
+    const Expr* dom = (res->data.function.arg_count >= 3
+                       && reduce_is_domain_symbol(res->data.function.args[2]))
+                    ? res->data.function.args[2] : NULL;
+    bool all = (!dom || is_sym(dom, SYM_Complexes)) && !reduce_has_ordering(stmt);
+    const Expr* v = (is_head(vars, SYM_List) && vars->data.function.arg_count == 1)
+                  ? vars->data.function.args[0] : vars;
+    if (dom && is_sym(dom, SYM_Reals) && is_head(stmt, SYM_Equal)
+        && stmt->data.function.arg_count == 2 && !is_head(vars, SYM_List)) {
+        Expr* num = eval_and_free(expr_new_function(expr_new_symbol(SYM_Numerator), (Expr*[]){
+            expr_new_function(expr_new_symbol(SYM_Together), (Expr*[]){
+                expr_new_function(expr_new_symbol(SYM_Plus), (Expr*[]){
+                    expr_copy(stmt->data.function.args[0]),
+                    expr_new_function(expr_new_symbol(SYM_Times), (Expr*[]){
+                        expr_new_integer(-1), expr_copy(stmt->data.function.args[1]) }, 2) }, 2) }, 1) }, 1));
+        all = !reduce_is_polynomial_in(num, v);
+        expr_free(num);
+    }
+    return solve_canon_clear_poles(stmt, vars, all);
 }
 
 /* True iff `resid` is a pure exponential equation over `var` (an exponential
@@ -2038,6 +2079,17 @@ Expr* builtin_reduce(Expr* res) {
             free(na);
             return call;
         }
+        /* So is a pole that clearing the denominators would lose. */
+        kp = modulus ? NULL : reduce_clear_poles(res);
+        if (kp) {
+            Expr** na = (Expr**)malloc(argc * sizeof(Expr*));
+            na[0] = kp;
+            for (size_t i = 1; i < argc; i++) na[i] = expr_copy(res->data.function.args[i]);
+            Expr* r = eval_and_free(expr_new_function(expr_copy(res->data.function.head), na, argc));
+            free(na);
+            if (is_head(r, SYM_Reduce)) { expr_free(r); return NULL; }
+            return r;
+        }
     }
     /* Element conditions naming every variable are the domain argument when
      * the two mean the same (solve_canon_element_domain); the rewritten call
@@ -2428,10 +2480,37 @@ static Expr* reduce_impl(Expr* res) {
                       && dom->data.symbol.name == SYM_Reals);
         bool integers = (dom && dom->type == EXPR_SYMBOL
                          && (dom->data.symbol.name == SYM_Integers
-                             || dom->data.symbol.name == SYM_Rationals));
+                             || dom->data.symbol.name == SYM_Rationals
+                             || dom->data.symbol.name == SYM_Primes));
         if (integers) {
             /* Phase 5: Integers / Rationals via the Diophantine engine. */
-            out = reduce_integers(expr, vars, f, vlist, nv, dom, &opts);
+            bool rationals = dom->data.symbol.name == SYM_Rationals;
+            bool primes = dom->data.symbol.name == SYM_Primes;
+            bool params = false;
+            if (rationals) {
+                Expr* ps = solve_statement_parameters(expr, vlist, nv);
+                params = ps->data.function.arg_count > 0;
+                expr_free(ps);
+            }
+            if (!primes && (!rationals || (nv == 1 && !params)))
+                out = reduce_integers(expr, vars, f, vlist, nv, dom, &opts);
+            /* Free unknowns, parameters, inequalities over the Rationals: the
+             * real answer, restricted.  Over the Primes the integer answer
+             * with every unknown >= 2, else the real one. */
+            for (int pass = primes ? 0 : 1; !out && (rationals || primes) && pass < 2; pass++) {
+                size_t n = res->data.function.arg_count;
+                Expr** args = (Expr**)malloc(n * sizeof(Expr*));
+                args[0] = primes ? solve_restrict_prime_bounds(expr, vlist, nv)
+                                 : expr_copy(res->data.function.args[0]);
+                for (size_t i = 1; i < n; i++)
+                    args[i] = res->data.function.args[i] == dom
+                        ? expr_new_symbol(pass == 0 ? SYM_Integers : SYM_Reals)
+                        : expr_copy(res->data.function.args[i]);
+                Expr* base = eval_and_free(expr_new_function(expr_new_symbol(SYM_Reduce), args, n));
+                free(args);
+                if (is_head(base, SYM_Reduce)) expr_free(base);
+                else out = solve_restrict_formula(base, expr, vlist, nv, dom);
+            }
         } else if (complexes) {
             /* Over Complexes only equations are meaningful. */
             bool all_eq = true;
@@ -2520,6 +2599,24 @@ static Expr* reduce_impl(Expr* res) {
              * unrecognised region), leave the statement unevaluated rather than
              * fall through to the (unsound) sign diagram. */
             bool trig_region_shape = false;
+            /* A transcendental equation beside inequations only (Sin[x] == 0 &&
+             * x != 0): a family is no sign diagram's business either; the
+             * equation is reduced alone and the inequations imposed on it. */
+            if (!out) {
+                bool eq_ne = true, ne = false, transc = false;
+                for (int i = 0; i < f->n && eq_ne; i++)
+                    for (int k = 0; k < f->c[i]->n; k++) {
+                        const RAtom* a = &f->c[i]->a[k];
+                        if (a->rel == R_NE) ne = true;
+                        else if (a->rel != R_EQ) { eq_ne = false; break; }
+                        else if (!reduce_is_polynomial_in(a->poly, vlist[0])) transc = true;
+                    }
+                if (eq_ne && ne && transc) {
+                    Expr* rdom = expr_new_symbol(SYM_Reals);
+                    out = reduce_inequations(f, vlist, nv, rdom);
+                    expr_free(rdom);
+                }
+            }
             if (!out) {
                 const Expr* peq = NULL;
                 Expr* region_stmt = reduce_periodic_conj_split(orig_eq, vlist[0], &peq);
@@ -2641,12 +2738,12 @@ void reduce_init(void) {
         "\tInfers the variables from expr (all free symbols, excluding named\n"
         "\tconstants such as Pi), so Reduce[x^2 < 1] is Reduce[x^2 < 1, {x}].\n"
         "Reduce[expr, dom]\n"
-        "\tA domain symbol (Reals, Complexes, Integers, Rationals) in the\n"
+        "\tA domain symbol (Reals, Complexes, Integers, ...) in the\n"
         "\tsecond slot infers the variables and reduces over dom, so\n"
         "\tReduce[x^2 < 1, Reals] is Reduce[x^2 < 1, {x}, Reals].\n"
         "Reduce[expr, vars, dom]\n"
-        "\tReduces over the domain dom: Complexes, Reals, Integers, or\n"
-        "\tRationals.\n"
+        "\tReduces over the domain dom: Complexes, Reals, Integers,\n"
+        "\tRationals, or Primes.\n"
         "A list {e1, e2, ...} in the expr slot is taken as the conjunction\n"
         "e1 && e2 && ... , so Reduce[{x + y == 3, x - y == 1}, {x, y}] is the\n"
         "same as Reduce[x + y == 3 && x - y == 1, {x, y}].\n"
@@ -2696,7 +2793,7 @@ void reduce_init(void) {
         "  Method -> Automatic           reserved (Automatic is the only\n"
         "                                method).\n"
         "  Modulus -> 0                  a nonzero p solves the equations\n"
-        "                                over Z/pZ by residue enumeration,\n"
+        "                                over Z/pZ, parameters included,\n"
         "                                overriding the domain.\n"
         "  WorkingPrecision -> Infinity  numeric-fallback tolerance for\n"
         "                                transcendental sign decisions;\n"

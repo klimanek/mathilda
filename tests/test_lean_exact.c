@@ -124,7 +124,12 @@ static void test_exact_false(void) {
     /* Concrete failures of other kinds. */
     check_exact("x^2 == x", "Missing[\"Exact\", False]");
     check_exact("Sum[k, {k, 1, n}] == n (n + 1)/2 + 1", "Missing[\"Exact\", False]");
-    check_exact("Solve[(x - 1)/(x^2 - 1) == (x - 1)/(2 x - 2), x]", "Missing[\"Exact\", False]");
+    check_exact("Solve[6/(x^2 - 1) == 4/(2 x - 2), x]", "Missing[\"Exact\", True]");
+    /* A root that zeroes a denominator, through the test hook. */
+    assert_eval_eq("Lean`Private`$solveOverride = {{x -> 1}}; "
+                   "leanXW = Quiet[Certify[Solve[(x - 1)/(x^2 - 1) == (x - 1)/(2 x - 2), x], "
+                   "Engine -> \"Exact\"]][\"Verified\"]; "
+                   "Lean`Private`$solveOverride = None; leanXW", "Missing[\"Exact\", False]", 0);
     /* An inequality hypothesis: no decision procedure, not False. */
     check_exact("x^2 == x, Assumptions -> {x > 0}", "Missing[\"NotChecked\"]");
     check_true("StringContainsQ[First[First[Certify[x^2 == x, Assumptions -> {x > 0}, "

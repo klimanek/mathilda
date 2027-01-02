@@ -53,6 +53,7 @@
 #include "poly/mpoly.h"
 #include "numbertheory/numbertheory_internal.h"
 #include "solveint_internal.h"
+#include "solvemod_roots.h"
 
 
 /* Extract the homogeneous ternary quadratic coefficients over the three active
@@ -228,6 +229,198 @@ static bool tg_witness_search(const mpz_t Ca1, const mpz_t Ca2, const mpz_t Csi,
 }
 
 
+/* ------------------------------------------------------------------ *
+ *  Every integer point of a chord parametrisation                     *
+ *                                                                      *
+ *  A map F = (f1, f2, f3) of binary quadratic forms reaches every       *
+ *  solution of the conic up to a RATIONAL factor: the primitive one in   *
+ *  the direction of F(p, q), p and q coprime, is F(p, q)/g with          *
+ *  g = gcd of the three values, and t F(p, q) with integer t misses it   *
+ *  when g > 1.  A prime l of g divides det F (the vector (p^2, p q, q^2) *
+ *  lies in its kernel mod l), and the (p, q) where l divides F form the  *
+ *  lattices over at most two points (a : b) mod l, or over all of them    *
+ *  for l = 2.  F with a basis of the lattice substituted and its content  *
+ *  divided out is a map of the same kind, with |det| no larger.           *
+ *  Two maps F, F' of one conic differ by a rational substitution, so      *
+ *  F^-1 F' integral means that F' only repeats points of F, and with      *
+ *  equal |det| that they have the same points.  The closure under these   *
+ *  steps is therefore finite and reaches every integer solution.          *
+ * ------------------------------------------------------------------ */
+
+typedef struct { mpz_t F[3][3], det; } TgMap;
+typedef struct { TgMap* m; size_t n, cap; } TgMaps;
+
+#define TG_MAX_MAPS 400          /* resource bound: decline beyond it */
+
+/* C[3] (c0 C[1]^2 + c1 C[1] C[2] + c2 C[2]^2). */
+static Expr* tg_family(const mpz_t* co) {
+    Expr* terms[3];
+    size_t nt = 0;
+    if (mpz_sgn(co[0])) terms[nt++] = mk_fn2("Times", mk_mpz(co[0]),
+        mk_fn2("Power", mk_fn1("C", mk_int(1)), mk_int(2)));
+    if (mpz_sgn(co[1])) terms[nt++] = expr_new_function(mk_sym("Times"),
+        (Expr*[]){ mk_mpz(co[1]), mk_fn1("C", mk_int(1)), mk_fn1("C", mk_int(2)) }, 3);
+    if (mpz_sgn(co[2])) terms[nt++] = mk_fn2("Times", mk_mpz(co[2]),
+        mk_fn2("Power", mk_fn1("C", mk_int(2)), mk_int(2)));
+    Expr* q = nt == 0 ? mk_int(0) : nt == 1 ? terms[0]
+            : expr_new_function(mk_sym("Plus"), terms, nt);
+    return mk_fn2("Times", mk_fn1("C", mk_int(3)), q);
+}
+
+static void tg_det(mpz_t d, mpz_t F[3][3]) {
+    mpz_t t;
+    mpz_init(t);
+    mpz_set_ui(d, 0);
+    for (int i = 0; i < 3; i++) {
+        int j = (i + 1) % 3, k = (i + 2) % 3;
+        mpz_mul(t, F[1][j], F[2][k]);
+        mpz_submul(t, F[1][k], F[2][j]);
+        mpz_addmul(d, F[0][i], t);
+    }
+    mpz_clear(t);
+}
+
+/* Is A^-1 B integral? */
+static bool tg_repeats(TgMap* A, TgMap* B) {
+    bool ok = mpz_divisible_p(B->det, A->det) != 0;
+    mpz_t v, t;
+    mpz_init(v); mpz_init(t);
+    for (int i = 0; ok && i < 3; i++)
+        for (int k = 0; ok && k < 3; k++) {
+            mpz_set_ui(v, 0);
+            for (int j = 0; j < 3; j++) {             /* adj(A)[i][j] B[j][k] */
+                int r1 = (j + 1) % 3, r2 = (j + 2) % 3, c1 = (i + 1) % 3, c2 = (i + 2) % 3;
+                mpz_mul(t, A->F[r1][c1], A->F[r2][c2]);
+                mpz_submul(t, A->F[r1][c2], A->F[r2][c1]);
+                mpz_addmul(v, t, B->F[j][k]);
+            }
+            ok = mpz_divisible_p(v, A->det) != 0;
+        }
+    mpz_clear(v); mpz_clear(t);
+    return ok;
+}
+
+static void tg_map_clear(TgMap* m) {
+    for (int r = 0; r < 3; r++) for (int k = 0; k < 3; k++) mpz_clear(m->F[r][k]);
+    mpz_clear(m->det);
+}
+
+/* Append F over its content unless an equivalent map is there.  False at the
+ * bound or for a singular map. */
+static bool tg_add(TgMaps* out, mpz_t F[3][3]) {
+    TgMap m;
+    mpz_t g;
+    mpz_init(g); mpz_init(m.det);
+    for (int r = 0; r < 3; r++) for (int k = 0; k < 3; k++) mpz_gcd(g, g, F[r][k]);
+    for (int r = 0; r < 3; r++)
+        for (int k = 0; k < 3; k++) {
+            mpz_init(m.F[r][k]);
+            if (mpz_sgn(g)) mpz_divexact(m.F[r][k], F[r][k], g);
+        }
+    mpz_clear(g);
+    tg_det(m.det, m.F);
+    bool ok = mpz_sgn(m.det) != 0, dup = false;
+    for (size_t i = 0; ok && !dup && i < out->n; i++)
+        dup = mpz_cmpabs(out->m[i].det, m.det) == 0 && tg_repeats(&out->m[i], &m);
+    if (!ok || dup || out->n >= TG_MAX_MAPS) { tg_map_clear(&m); return ok && dup; }
+    if (out->n == out->cap) {
+        out->cap = out->cap ? 2 * out->cap : 8;
+        out->m = (TgMap*)realloc(out->m, out->cap * sizeof(TgMap));
+    }
+    out->m[out->n++] = m;
+    return true;
+}
+
+/* Add F on the lattice of the (p, q) that are multiples of (a : b) mod l,
+ * when F vanishes there. */
+static bool tg_sublattice(TgMaps* out, size_t at, const mpz_t a, const mpz_t b, const mpz_t l) {
+    mpz_t N[2][2], F2[3][3], t;
+    mpz_init(t);
+    for (int r = 0; r < 2; r++) for (int k = 0; k < 2; k++) mpz_init(N[r][k]);
+    bool inf = mpz_divisible_p(a, l) != 0, zero = true, ok = true;
+    if (inf) { mpz_set(N[0][0], l); mpz_set_ui(N[1][1], 1); }
+    else {                                       /* columns (1, b/a), (0, l) */
+        mpz_set_ui(N[0][0], 1);
+        mpz_invert(t, a, l); mpz_mul(t, t, b); mpz_mod(N[1][0], t, l);
+        mpz_set(N[1][1], l);
+    }
+    for (int r = 0; r < 3; r++) {
+        mpz_t* f = out->m[at].F[r];
+        for (int k = 0; k < 3; k++) mpz_init(F2[r][k]);
+        for (int k = 0; k < 3; k += 2) {         /* f at column k/2 */
+            int c = k / 2;
+            mpz_mul(t, N[0][c], N[0][c]); mpz_addmul(F2[r][k], f[0], t);
+            mpz_mul(t, N[0][c], N[1][c]); mpz_addmul(F2[r][k], f[1], t);
+            mpz_mul(t, N[1][c], N[1][c]); mpz_addmul(F2[r][k], f[2], t);
+        }
+        mpz_mul(t, N[0][0], N[0][1]); mpz_mul_2exp(t, t, 1); mpz_addmul(F2[r][1], f[0], t);
+        mpz_mul(t, N[0][0], N[1][1]); mpz_addmul(t, N[0][1], N[1][0]); mpz_addmul(F2[r][1], f[1], t);
+        mpz_mul(t, N[1][0], N[1][1]); mpz_mul_2exp(t, t, 1); mpz_addmul(F2[r][1], f[2], t);
+        for (int k = 0; k < 3; k++) zero = zero && mpz_divisible_p(F2[r][k], l);
+    }
+    if (zero) ok = tg_add(out, F2);
+    for (int r = 0; r < 2; r++) for (int k = 0; k < 2; k++) mpz_clear(N[r][k]);
+    for (int r = 0; r < 3; r++) for (int k = 0; k < 3; k++) mpz_clear(F2[r][k]);
+    mpz_clear(t);
+    return ok;
+}
+
+/* The sublattices of map `at` for the prime l: the common zeros mod l of its
+ * forms are among those of one that is not zero mod l. */
+static bool tg_split_at(TgMaps* out, size_t at, const mpz_t l) {
+    int r = 0;
+    mpz_t c[3], one, zero;
+    for (;; r++) {                               /* the content is 1, so one exists */
+        mpz_t* f = out->m[at].F[r];
+        if (!mpz_divisible_p(f[0], l) || !mpz_divisible_p(f[1], l) || !mpz_divisible_p(f[2], l)) break;
+    }
+    for (int k = 0; k < 3; k++) mpz_init_set(c[k], out->m[at].F[r][k]);
+    mpz_init_set_ui(one, 1); mpz_init(zero);
+    bool ok = tg_sublattice(out, at, zero, one, l);
+    mpz_t* roots = NULL;
+    size_t n = 0;
+    if (ok) ok = solvemod_roots(c, 3, l, &roots, &n);
+    for (size_t i = 0; i < n; i++) {
+        if (ok) ok = tg_sublattice(out, at, one, roots[i], l);
+        mpz_clear(roots[i]);
+    }
+    free(roots);
+    for (int k = 0; k < 3; k++) mpz_clear(c[k]);
+    mpz_clear(one); mpz_clear(zero);
+    return ok;
+}
+
+/* The closure of F0, without the maps that repeat points of another. */
+static bool tg_integral_maps(mpz_t F0[3][3], TgMaps* out) {
+    bool ok = tg_add(out, F0);
+    mpz_t* primes = NULL;
+    unsigned long* exps = NULL;
+    size_t np = 0;
+    /* |det| never grows and gets no new prime */
+    if (ok && mpz_cmpabs_ui(out->m[0].det, 1) > 0) {
+        mpz_t d;
+        mpz_init(d); mpz_abs(d, out->m[0].det);
+        ok = df_factor_mpz(d, &primes, &exps, &np);
+        mpz_clear(d);
+    }
+    for (size_t at = 0; ok && at < out->n; at++)
+        for (size_t i = 0; ok && i < np; i++)
+            if (mpz_divisible_p(out->m[at].det, primes[i])) ok = tg_split_at(out, at, primes[i]);
+    for (size_t i = 0; i < np; i++) mpz_clear(primes[i]);
+    free(primes);
+    free(exps);
+    for (size_t i = 0; ok && i < out->n; ) {
+        bool rep = false;
+        for (size_t j = 0; !rep && j < out->n; j++)
+            rep = j != i && tg_repeats(&out->m[j], &out->m[i]);
+        if (!rep) { i++; continue; }
+        tg_map_clear(&out->m[i]);
+        out->n--;
+        for (size_t j = i; j < out->n; j++) out->m[j] = out->m[j + 1];
+    }
+    return ok;
+}
+
 /* Homogeneous ternary quadratic general solver.  Returns the owned family List,
  * the trivial-only list, or NULL to decline. */
 Expr* si_solve_ternary_general(SICtx* c) {
@@ -400,47 +593,20 @@ Expr* si_solve_ternary_general(SICtx* c) {
                     mpz_mul(co[lp][1], P0[lp], gij); mpz_mul_ui(co[lp][1], co[lp][1], 2);
                     mpz_mul(co[lp][2], P0[lp], gjj);
 
-                    /* Content of the whole map (constant) -> divide out for completeness. */
-                    mpz_t cont2; mpz_init_set_ui(cont2, 0);
-                    for (int r=0;r<3;r++) for (int cix=0;cix<3;cix++) mpz_gcd(cont2, cont2, co[r][cix]);
-                    if (mpz_sgn(cont2) != 0 && mpz_cmp_ui(cont2, 1) != 0)
-                        for (int r=0;r<3;r++) for (int cix=0;cix<3;cix++) mpz_divexact(co[r][cix], co[r][cix], cont2);
-                    mpz_clear(cont2);
-
-                    /* Build the chord family (scale C[3]) and the tangent family
-                     * (C[1]*P0), then dedup after evaluation. */
-                    Expr* raw[2]; int nraw = 0;
-                    {   Expr* rules[3];
-                        for (int r = 0; r < 3; r++) {
-                            Expr* terms[3]; int nt = 0;
-                            if (mpz_sgn(co[r][0])) terms[nt++] = mk_fn2("Times", mk_mpz(co[r][0]),
-                                mk_fn2("Power", mk_fn1("C", mk_int(1)), mk_int(2)));
-                            if (mpz_sgn(co[r][1])) terms[nt++] = expr_new_function(mk_sym("Times"),
-                                (Expr*[]){ mk_mpz(co[r][1]), mk_fn1("C", mk_int(1)), mk_fn1("C", mk_int(2)) }, 3);
-                            if (mpz_sgn(co[r][2])) terms[nt++] = mk_fn2("Times", mk_mpz(co[r][2]),
-                                mk_fn2("Power", mk_fn1("C", mk_int(2)), mk_int(2)));
-                            Expr* q = (nt == 0) ? mk_int(0)
-                                    : (nt == 1) ? terms[0]
-                                    : expr_new_function(mk_sym("Plus"), terms, nt);
-                            Expr* val = mk_fn2("Times", mk_fn1("C", mk_int(3)), q);
-                            rules[r] = mk_rule(expr_copy(c->var[vs[r]]), val);
+                    TgMaps maps = { NULL, 0, 0 };
+                    if (tg_integral_maps(co, &maps)) {
+                        Expr** rows = (Expr**)malloc(maps.n * sizeof(Expr*));
+                        for (size_t i = 0; i < maps.n; i++) {
+                            Expr* rules[3];
+                            for (int r = 0; r < 3; r++)
+                                rules[r] = mk_rule(expr_copy(c->var[vs[r]]), tg_family(maps.m[i].F[r]));
+                            rows[i] = eval_and_free(mk_list(rules, 3));
                         }
-                        raw[nraw++] = mk_list(rules, 3);
+                        result = mk_list(rows, maps.n); declined = false;
+                        free(rows);
                     }
-                    {   Expr* rules[3];
-                        for (int r = 0; r < 3; r++)
-                            rules[r] = mk_rule(expr_copy(c->var[vs[r]]),
-                                mk_fn2("Times", mk_mpz(P0[r]), mk_fn1("C", mk_int(1))));
-                        raw[nraw++] = mk_list(rules, 3);
-                    }
-                    Expr* uniq[2]; int nu = 0;
-                    for (int i = 0; i < nraw; i++) {
-                        Expr* ev = eval_and_free(raw[i]);
-                        bool dup = false;
-                        for (int j = 0; j < nu; j++) if (expr_eq(ev, uniq[j])) { dup = true; break; }
-                        if (dup) expr_free(ev); else uniq[nu++] = ev;
-                    }
-                    result = mk_list(uniq, (size_t)nu); declined = false;
+                    for (size_t i = 0; i < maps.n; i++) tg_map_clear(&maps.m[i]);
+                    free(maps.m);
 
                     for (int r=0;r<3;r++) for (int cix=0;cix<3;cix++) mpz_clear(co[r][cix]);
                     mpz_clears(gii, gij, gjj, mi, mj, s2, NULL);

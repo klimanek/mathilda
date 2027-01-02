@@ -489,11 +489,11 @@ static void test_hardening(void) {
                "[\"LeanTheorem\"], \"(1 : Rat) > 0\"]");
     check_true("StringContainsQ[Certify[Solve[x^2 == 1 && x != 1, x], Verify -> False]"
                "[\"LeanTheorem\"], \"(-1 : Rat) \xE2\x89\xA0 1\"]");
-    check_true("Quiet[Certify[Solve[(x-1)/(x^2-1) == (x-1)/(2 x - 2), x], Verify -> False]]"
+    check_true("Quiet[Certify[Solve[6/(x^2-1) == 4/(2 x - 2), x], Verify -> False]]"
                "[\"Certificate\"][\"Denominators\"] === {-1 + x^2, -2 + 2 x}");
-    check_true("StringStartsQ[Quiet[Certify[Solve[(x-1)/(x^2-1) == (x-1)/(2 x - 2), x], "
-               "Verify -> False]][\"LeanTheorem\"], \"(1 ^ 2 - 1 : Rat) \xE2\x89\xA0 0 "
-               "\xE2\x88\xA7 (2 * 1 - 2 : Rat) \xE2\x89\xA0 0 \xE2\x88\xA7 \"]");
+    check_true("StringStartsQ[Quiet[Certify[Solve[6/(x^2-1) == 4/(2 x - 2), x], "
+               "Verify -> False]][\"LeanTheorem\"], \"(2 ^ 2 - 1 : Rat) \xE2\x89\xA0 0 "
+               "\xE2\x88\xA7 (2 * 2 - 2 : Rat) \xE2\x89\xA0 0 \xE2\x88\xA7 \"]");
     assert_eval_eq("Certify[Solve[x^2 == 1 || x == 3, x], Verify -> False]", "$Failed", 0);
     check_true("Certify[Solve[x^2 == 1 && x > 0, x], Verify -> False][\"Certificate\"]"
                "[\"Completeness\"] === False");

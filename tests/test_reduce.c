@@ -230,9 +230,8 @@ static void test_solve_mixed_list(void) {
     run_test("Solve[{x^2==4,x!=2},x]", "List[List[Rule[x, -2]]]");
     run_test("Solve[{x^2==4,x>3},x]", "List[]");
     run_test("Solve[{x^2==4},x]", "List[List[Rule[x, -2]], List[Rule[x, 2]]]");
-    /* Neither an inconsistent list of inequalities nor a nested list is
-     * an equation system with side conditions. */
-    run_test("Head[Solve[{x<0,x>1},x]]", "Solve");
+    run_test("Solve[{x<0,x>1},x]", "List[]");
+    /* A nested list is no equation system with side conditions. */
     run_test("Head[Solve[{{x^2==4,x<0}},x]]", "Solve");
 }
 
@@ -2444,6 +2443,111 @@ static void test_transcendental_completeness(void) {
     run_test("Head[Reduce[x Tan[x] == 1, x]]", "Reduce");
 }
 
+/* The zeros of a cleared numerator that are poles are excluded, and every
+ * special value of a parameter has its case: Reduce[a/x == b, x] gave x == a/b
+ * with no condition, Reduce[Sin[a x] == 0, x] no case a == 0. */
+static void test_poles_and_parameters(void) {
+    run_test("Reduce[(x^2 - 1)/(x - 1) == 2, x]",
+             "False");
+    run_test("Reduce[(x^3 - x)/(x^2 - 1) == x, x]",
+             "Unequal[Plus[-1, Power[x, 2]], 0]");
+    run_test("Reduce[1/x == 1/y, {x, y}]",
+             "And[Equal[x, y], Unequal[y, 0]]");
+    run_test("Reduce[Sin[x]/x == 0, x]",
+             "Or[And[Element[C[1], Integers], Equal[x, Plus[Pi, Times[2, Pi, C[1]]]]], "
+             "And[Element[C[1], Integers], Equal[x, Times[2, Pi, C[1]]], Unequal[C[1], "
+             "0]]]");
+    run_test("Reduce[Sin[x]/(1 - Cos[x]) == 0, x]",
+             "And[Element[C[1], Integers], Equal[x, Plus[Pi, Times[2, Pi, C[1]]]]]");
+    run_test("Reduce[x Cot[x] == 0, x]",
+             "And[Element[C[1], Integers], Equal[x, Plus[Times[Rational[1, 2], Pi], "
+             "Times[Pi, C[1]]]]]");
+    run_test("Reduce[x Csc[x] == 0, x]",
+             "False");
+    run_test("Reduce[Tan[x] == I, x]",
+             "False");
+    run_test("Reduce[a/x == b, x]",
+             "Or[And[Unequal[b, 0], Equal[x, Times[a, Power[b, -1]]], Unequal[a, 0]], "
+             "And[Equal[b, 0], Equal[a, 0], Unequal[x, 0]]]");
+    run_test("Reduce[E^(1/x) == 2, x]",
+             "And[Element[C[1], Integers], Equal[x, Times[-1, "
+             "Power[Plus[Times[Complex[0, -2], Pi, C[1]], Times[-1, Log[2]]], -1]]]]");
+    run_test("Reduce[a Sin[x] == b, x]",
+             "Or[And[Unequal[a, 0], Element[C[1], Integers], Equal[x, Plus[Pi, Times[-1, "
+             "ArcSin[Times[Power[a, -1], b]]], Times[2, Pi, C[1]]]]], And[Unequal[a, 0], "
+             "Element[C[1], Integers], Equal[x, Plus[ArcSin[Times[Power[a, -1], b]], "
+             "Times[2, Pi, C[1]]]]], And[Equal[a, 0], Equal[b, 0]]]");
+    run_test("Reduce[a E^x == b, x]",
+             "Or[And[Unequal[a, 0], Unequal[b, 0], Element[C[1], Integers], Equal[x, "
+             "Plus[Times[Complex[0, 2], Pi, C[1]], Log[Times[Power[a, -1], b]]]]], "
+             "And[Equal[a, 0], Equal[b, 0]]]");
+    run_test("Reduce[a E^x == b, x, Reals]",
+             "Or[And[Or[And[Less[a, 0], Less[b, 0]], And[Greater[a, 0], Greater[b, 0]]], "
+             "Equal[x, Log[Times[Power[a, -1], b]]]], And[Equal[b, 0], Equal[a, 0]]]");
+    run_test("Reduce[a x E^x == b, x]",
+             "Or[And[Unequal[a, 0], Element[C[1], Integers], Equal[x, ProductLog[C[1], "
+             "Times[Power[a, -1], b]]]], And[Equal[a, 0], Equal[b, 0]]]");
+    run_test("Reduce[a x (x - 1) == 0, x]",
+             "Or[And[Unequal[a, 0], Equal[x, 0]], And[Unequal[a, 0], Equal[x, 1]], "
+             "Equal[a, 0]]");
+    run_test("Reduce[Sin[a x] == 0, x]",
+             "Or[And[Element[C[1], Integers], Unequal[a, 0], Equal[x, Times[Power[a, "
+             "-1], Plus[Pi, Times[2, Pi, C[1]]]]]], And[Element[C[1], Integers], "
+             "Unequal[a, 0], Equal[x, Times[2, Power[a, -1], Pi, C[1]]]], Equal[a, 0]]");
+    run_test("Reduce[Sin[a x] == 0, x, Reals]",
+             "Or[And[Element[C[1], Integers], Unequal[a, 0], Equal[x, Times[Power[a, "
+             "-1], Plus[Pi, Times[2, Pi, C[1]]]]]], And[Element[C[1], Integers], "
+             "Unequal[a, 0], Equal[x, Times[2, Power[a, -1], Pi, C[1]]]], Equal[a, 0]]");
+    run_test("Reduce[Sin[a x + b] == 0, x]",
+             "Or[And[Element[C[1], Integers], Unequal[a, 0], Equal[x, Times[Power[a, "
+             "-1], Plus[Times[-1, b], Pi, Times[2, Pi, C[1]]]]]], And[Element[C[1], "
+             "Integers], Equal[a, 0], Equal[Plus[b, Times[-1, Pi], Times[-2, Pi, C[1]]], "
+             "0]], And[Element[C[1], Integers], Unequal[a, 0], Equal[x, Times[Power[a, "
+             "-1], Plus[Times[-1, b], Times[2, Pi, C[1]]]]]], And[Element[C[1], "
+             "Integers], Equal[a, 0], Equal[Plus[b, Times[-2, Pi, C[1]]], 0]]]");
+    run_test("Reduce[E^(a x) == 2, x]",
+             "And[Element[C[1], Integers], Unequal[a, 0], Equal[x, Times[Power[a, -1], "
+             "Plus[Times[Complex[0, 2], Pi, C[1]], Log[2]]]]]");
+    run_test("Reduce[a^x == b, x]",
+             "Or[And[Element[C[1], Integers], Unequal[a, 0], Unequal[b, 0], Unequal[a, "
+             "1], Equal[x, Times[Power[Log[a], -1], Plus[Times[Complex[0, 2], Pi, C[1]], "
+             "Log[b]]]]], And[Equal[a, 1], Equal[b, 1]], And[Equal[a, 0], Equal[b, 0], "
+             "Greater[Re[x], 0]]]");
+}
+
+/* Rationals, Primes, Integers and a modulus. */
+static void test_domains_and_modulus(void) {
+    run_test("Reduce[2 x + 3 y == 1, {x, y}, Rationals]",
+             "And[Element[Alternatives[x, y], Rationals], Equal[y, Plus[Rational[1, 3], "
+             "Times[Rational[-2, 3], x]]]]");
+    run_test("Reduce[x^2 == a, x, Rationals]",
+             "Or[And[Equal[a, 0], Equal[x, 0]], And[Element[Alternatives[a, x], "
+             "Rationals], Greater[a, 0], Or[Equal[x, Times[-1, Power[a, Rational[1, "
+             "2]]]], Equal[x, Power[a, Rational[1, 2]]]]]]");
+    run_test("Reduce[x^2 > 2, x, Rationals]",
+             "And[Element[x, Rationals], Or[Less[x, Times[-1, Power[2, Rational[1, "
+             "2]]]], Greater[x, Power[2, Rational[1, 2]]]]]");
+    run_test("Reduce[x^2 == 2 && y == 1 || x == 1 && y == 2, {x, y}, Rationals]",
+             "And[Equal[x, 1], Equal[y, 2]]");
+    run_test("Reduce[10 < x < 20, x, Primes]",
+             "Or[Equal[x, 11], Equal[x, 13], Equal[x, 17], Equal[x, 19]]");
+    run_test("Reduce[x > 1, x, Primes]",
+             "And[Element[x, Primes], GreaterEqual[x, 2]]");
+    run_test("Reduce[x + y == 10, {x, y}, Primes]",
+             "Or[And[Equal[x, 3], Equal[y, 7]], And[Equal[x, 5], Equal[y, 5]], "
+             "And[Equal[x, 7], Equal[y, 3]]]");
+    run_test("Reduce[x/y == 2, {x, y}, Integers]",
+             "And[Element[C[1], Integers], Unequal[C[1], 0], Equal[x, Times[-2, C[1]]], "
+             "Equal[y, Times[-1, C[1]]]]");
+    run_test("Reduce[a x == 1, x, Modulus -> 5]",
+             "Or[And[Equal[a, 1], Equal[x, 1]], And[Equal[a, 2], Equal[x, 3]], "
+             "And[Equal[a, 3], Equal[x, 2]], And[Equal[a, 4], Equal[x, 4]]]");
+#ifdef USE_FLINT                     /* non-linear, large modulus */
+    run_test("Reduce[x^2 == 2, x, Modulus -> 2305843009213693951]",
+             "Or[Equal[x, 2147483648], Equal[x, 2305843007066210303]]");
+#endif
+}
+
 /* As Solve: a pole both sides share stays excluded. */
 static void test_shared_poles_excluded(void) {
     run_test("Reduce[1/x + x == 1/x, x]", "False");
@@ -2459,6 +2563,8 @@ int main(void) {
     TEST(test_cx_default_domain_ineq);
     TEST(test_cx_relations_on_real_functions);
     TEST(test_transcendental_completeness);
+    TEST(test_poles_and_parameters);
+    TEST(test_domains_and_modulus);
     TEST(test_shared_poles_excluded);
 
     TEST(test_decides_true);

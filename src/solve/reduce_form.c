@@ -227,6 +227,13 @@ void rform_simplify(RForm* f, Expr** vars, int nv) {
         if (c->is_false) { rconj_free(c); continue; }
         c->n = cw;
 
+        /* p == 0 && p != 0 */
+        for (int k = 0; k < c->n && !c->is_false; k++)
+            for (int m = 0; m < c->n && !c->is_false; m++)
+                if (c->a[k].rel == R_EQ && c->a[m].rel == R_NE
+                    && expr_eq(c->a[k].poly, c->a[m].poly)) c->is_false = true;
+        if (c->is_false) { rconj_free(c); continue; }
+
         if (c->n == 0) {             /* empty conjunction == True */
             rconj_free(c);
             for (int j = 0; j < w; j++) rconj_free(f->c[j]);

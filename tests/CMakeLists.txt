@@ -1378,6 +1378,8 @@ set(COMMON_SRC
     ../src/solve/reduce_zerodim.c
     ../src/solve/reduce_ineq.c
     ../src/solve/reduce_realparam.c
+    ../src/solve/reduce_kernel.c
+    ../src/solve/solve_restrict.c
     ../src/solve/reduce_logsum.c
     ../src/solve/reduce_companions.c
     ../src/solve/reduce_trigregion.c
@@ -1421,6 +1423,7 @@ set(COMMON_SRC
     ../src/solve/solvetrig.c
     ../src/solve/solvetrigpair.c
     ../src/solve/solvemod.c
+    ../src/solve/solvemod_roots.c
     ../src/solve/solveint.c
     ../src/solve/solve_common.c
     ../src/solve/solveint_leaf.c

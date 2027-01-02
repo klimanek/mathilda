@@ -1785,6 +1785,129 @@ static void test_poly_in_kernel(void) {
              "List[List[Rule[x, Times[-1, ProductLog[1]]]]]");
 }
 
+/* Roots of a cleared numerator that are poles of the equation. */
+static void test_poles_of_cleared_denominators(void) {
+    run_test("Solve[(x^2 - 1)/(x - 1) == 2, x]",
+             "List[]");
+    run_test("Solve[(x^3 - x)/(x^2 - 1) == x, x]",
+             "List[List[]]");
+    run_test("Solve[Tan[x] == I, x]",
+             "List[]");
+    run_test("Solve[Tanh[x] == 1, x]",
+             "List[]");
+    run_test("Quiet[Solve[x Cot[x] == 0, x]]",
+             "List[List[Rule[x, Times[Rational[1, 2], Pi]]]]");
+    run_test("Quiet[Solve[x Csc[x] == 0, x]]",
+             "List[]");
+}
+
+/* Rationals and Primes with free unknowns, integer solutions of every sign,
+ * inequalities alone, and every integer modulus. */
+static void test_domains_inequalities_modulus(void) {
+    run_test("Solve[x^2 + y^2 == 13, {x, y}, Primes]",
+             "List[List[Rule[x, 2], Rule[y, 3]], List[Rule[x, 3], Rule[y, 2]]]");
+    run_test("Solve[x^2 == 4, x, Primes]",
+             "List[List[Rule[x, 2]]]");
+    run_test("Solve[x + y == 20 && x < y, {x, y}, Primes]",
+             "List[List[Rule[x, 3], Rule[y, 17]], List[Rule[x, 7], Rule[y, 13]]]");
+    run_test("Quiet[Solve[x + y == z, {x, y, z}, Primes]]",
+             "List[List[Rule[z, ConditionalExpression[Plus[x, y], "
+             "Element[Alternatives[x, y, Plus[x, y]], Primes]]]]]");
+    run_test("Element[-7, Primes]",
+             "False");
+    run_test("Quiet[Solve[2 x + 3 y == 1, {x, y}, Rationals]]",
+             "List[List[Rule[y, ConditionalExpression[Times[Rational[1, 3], Plus[1, "
+             "Times[-2, x]]], Element[x, Rationals]]]]]");
+    run_test("Quiet[Solve[x^2 + y^2 == 1, {x, y}, Rationals]]",
+             "List[List[Rule[x, ConditionalExpression[Times[Rational[-1, 2], "
+             "Power[Plus[4, Times[-4, Power[y, 2]]], Rational[1, 2]]], "
+             "And[Element[Alternatives[y, Times[Rational[-1, 2], Power[Plus[4, Times[-4, "
+             "Power[y, 2]]], Rational[1, 2]]]], Rationals], Inequality[-1, LessEqual, y, "
+             "LessEqual, 1]]]]], List[Rule[x, ConditionalExpression[Times[Rational[1, "
+             "2], Power[Plus[4, Times[-4, Power[y, 2]]], Rational[1, 2]]], "
+             "And[Element[Alternatives[y, Times[Rational[1, 2], Power[Plus[4, Times[-4, "
+             "Power[y, 2]]], Rational[1, 2]]]], Rationals], Inequality[-1, LessEqual, y, "
+             "LessEqual, 1]]]]]]");
+    run_test("Solve[x + y == 3 && x - y == 1, {x, y}, Rationals]",
+             "List[List[Rule[x, 2], Rule[y, 1]]]");
+    run_test("Solve[x^2 + y^2 == 1 && x == y, {x, y}, Rationals]",
+             "List[]");
+    run_test("Solve[a x == 1, x, Rationals]",
+             "List[List[Rule[x, ConditionalExpression[Power[a, -1], Element[a, "
+             "Rationals]]]]]");
+    run_test("Solve[1/x + 1/y == 1/4, {x, y}, Integers]",
+             "List[List[Rule[x, -12], Rule[y, 3]], List[Rule[x, -4], Rule[y, 2]], "
+             "List[Rule[x, 2], Rule[y, -4]], List[Rule[x, 3], Rule[y, -12]], "
+             "List[Rule[x, 5], Rule[y, 20]], List[Rule[x, 6], Rule[y, 12]], List[Rule[x, "
+             "8], Rule[y, 8]], List[Rule[x, 12], Rule[y, 6]], List[Rule[x, 20], Rule[y, "
+             "5]]]");
+    run_test("Solve[1/x + 1/y == 1/4 && x < 0, {x, y}, Integers]",
+             "List[List[Rule[x, -12], Rule[y, 3]], List[Rule[x, -4], Rule[y, 2]]]");
+    run_test("Head[Solve[1/x + 1/y + 1/z == 1, {x, y, z}, Integers]]",
+             "Solve");
+    run_test("Solve[x == 2 y && y != 0, {x, y}, Integers]",
+             "List[List[Rule[x, ConditionalExpression[Times[-2, C[1]], Unequal[C[1], "
+             "0]]], Rule[y, ConditionalExpression[Times[-1, C[1]], Unequal[C[1], 0]]]]]");
+    run_test("Solve[x/y == 2, {x, y}, Integers]",
+             "List[List[Rule[x, ConditionalExpression[Times[-2, C[1]], Unequal[C[1], "
+             "0]]], Rule[y, ConditionalExpression[Times[-1, C[1]], Unequal[C[1], 0]]]]]");
+    run_test("Quiet[Solve[x^2 < 4, x]]",
+             "List[List[]]");
+    run_test("Solve[x^2 <= 0, x]",
+             "List[List[Rule[x, 0]]]");
+    run_test("Solve[x^2 < -1, x]",
+             "List[]");
+    run_test("Solve[x^2 < 10, x, Integers]",
+             "List[List[Rule[x, -3]], List[Rule[x, -2]], List[Rule[x, -1]], List[Rule[x, "
+             "0]], List[Rule[x, 1]], List[Rule[x, 2]], List[Rule[x, 3]]]");
+    run_test("Head[Quiet[Solve[x > 1, x, Integers]]]",
+             "Solve");
+    run_test("Solve[12345 x == 678, x, Modulus -> 1000000007]",
+             "List[List[Rule[x, 961603895]]]");
+    run_test("Solve[6 x == 3, x, Modulus -> 9]",
+             "List[List[Rule[x, 2]], List[Rule[x, 5]], List[Rule[x, 8]]]");
+    run_test("Solve[1/x == 3, x, Modulus -> 7]",
+             "List[List[Rule[x, 5]]]");
+    run_test("Head[Solve[x/2 == 3, x, Modulus -> 4]]",
+             "Solve");
+    run_test("Head[Solve[a x == 1, x, Modulus -> 5]]",
+             "Solve");
+    run_test("Solve[2 x + 4 y == 2 && 3 x + y == 5, {x, y}, Modulus -> 6]",
+             "List[List[Rule[x, 0], Rule[y, 5]], List[Rule[x, 3], Rule[y, 2]]]");
+    run_test("Solve[x y == 1, {x, y}, Modulus -> 4]",
+             "List[List[Rule[x, 1], Rule[y, 1]], List[Rule[x, 3], Rule[y, 3]]]");
+    run_test("Solve[x + y == 1 && x - y == 3, {x, y}, Modulus -> 1000003]",
+             "List[List[Rule[x, 2], Rule[y, 1000002]]]");
+    run_test("Solve[5 x == 0 && x != 2, x, Modulus -> 5]",
+             "List[List[Rule[x, 0]], List[Rule[x, 1]], List[Rule[x, 3]], List[Rule[x, "
+             "4]]]");
+#ifdef USE_FLINT                     /* non-linear, large modulus */
+    run_test("Solve[x^2 == 2, x, Modulus -> 2305843009213693951]",
+             "List[List[Rule[x, 2147483648]], List[Rule[x, 2305843007066210303]]]");
+    run_test("Solve[x^2 == 4, x, Modulus -> 1000000016000000063]",
+             "List[List[Rule[x, 2]], List[Rule[x, 2000000016]], List[Rule[x, "
+             "1000000014000000047]], List[Rule[x, 1000000016000000061]]]");
+#endif
+}
+
+/* Residue by residue: random polynomials mod random n, prime powers and
+ * composites included, against the values 0 .. n-1. */
+static void test_modulus_against_enumeration(void) {
+    run_test("Module[{bad = 0, n, c, r}, SeedRandom[11]; "
+             "Do[n = RandomInteger[{2, 90}]; c = RandomInteger[{-9, 9}, 4]; c[[4]] = 1; "
+             "r = x /. Solve[c[[1]] + c[[2]] x + c[[3]] x^2 + x^3 == 0, x, Modulus -> n]; "
+             "If[r === x, r = {}]; "
+             "If[r =!= Select[Range[0, n - 1], "
+             "Mod[c[[1]] + c[[2]] # + c[[3]] #^2 + #^3, n] == 0 &], bad++], {40}]; bad]", "0");
+    run_test("Module[{bad = 0, n, a, r, s}, SeedRandom[12]; "
+             "Do[n = RandomInteger[{2, 24}]; a = RandomInteger[{-5, 5}, 6]; "
+             "s = Solve[a[[1]] x y + a[[2]] x + y == a[[3]] && a[[4]] x + a[[5]] y^2 == a[[6]], "
+             "{x, y}, Modulus -> n]; r = If[s === {}, {}, {x, y} /. s]; "
+             "If[r =!= Select[Tuples[Range[0, n - 1], 2], "
+             "Mod[a[[1]] #[[1]] #[[2]] + a[[2]] #[[1]] + #[[2]] - a[[3]], n] == 0 && "
+             "Mod[a[[4]] #[[1]] + a[[5]] #[[2]]^2 - a[[6]], n] == 0 &], bad++], {25}]; bad]", "0");
+}
+
 /* Issue #362: a Lambert argument strictly between -1/E and 0 has two real
  * branches, so a line meeting an exponential twice gives both intersections
  * without a domain too.  Values checked by substitution (k = 0, -1). */
@@ -1853,10 +1976,8 @@ static void test_modulus_domain(void) {
              "List[List[Rule[x, 2], Rule[y, 2]], List[Rule[x, 5], Rule[y, 5]]]");
     /* Inconsistent modular system -> {}. */
     run_test("Solve[{x + y == 0, x + y == 1}, {x, y}, Modulus -> 5]", "List[]");
-    /* A composite modulus is not a field; the system is refused (unevaluated). */
-    run_test("Solve[{x^2 + y^2 == 1, x == y}, {x, y}, Modulus -> 6]",
-             "Solve[List[Equal[Plus[Power[x, 2], Power[y, 2]], 1], Equal[x, y]], "
-             "List[x, y], Rule[Modulus, 6]]");
+    /* A composite modulus: 2 x^2 == 1 has no solution mod 2, hence none mod 6. */
+    run_test("Solve[{x^2 + y^2 == 1, x == y}, {x, y}, Modulus -> 6]", "List[]");
 }
 
 /* VerifySolutions -> True runs a PossibleZeroQ back-substitution filter
@@ -2346,6 +2467,9 @@ int main(void) {
     TEST(test_verify_solutions);
     TEST(test_poly_in_kernel);
     TEST(test_lambert_two_real_branches);
+    TEST(test_poles_of_cleared_denominators);
+    TEST(test_domains_inequalities_modulus);
+    TEST(test_modulus_against_enumeration);
     TEST(test_unsupported_domains_unevaluated);
 
     /* Linear-system specialist tests. */

@@ -841,19 +841,67 @@ static void test_ternary_general(void) {
              "{{x -> 0, y -> 0, z -> 0}}", "True");
 }
 
+/* Every primitive solution in a box is reached with INTEGER parameters: one
+ * chord family reaches them only up to a rational factor (it missed (1, 2, 1)
+ * on x^2 + x y + y^2 == 7 z^2). */
+static void test_ternary_general_complete(void) {
+    run_test("Module[{s = Solve[x^2 + x y + y^2 - 7 z^2 == 0, {x, y, z}, Integers], p}, "
+             "p = Select[Tuples[Range[-5, 5], 3], ((x^2 + x y + y^2 - 7 z^2) /. Thread[{x, y, z} -> #]) == 0 && "
+             "GCD[#[[1]], #[[2]], #[[3]]] == 1 &]; "
+             "{Length[p] > 0, Complement[p, Flatten[Table[({x, y, z} /. s) /. "
+             "{C[1] -> a, C[2] -> b, C[3] -> c}, {a, -8, 8}, {b, -8, 8}, {c, {-1, 1}}], 3]]}]",
+             "List[True, List[]]");
+    run_test("Module[{s = Solve[x^2 - 3 y^2 - z^2 == 0, {x, y, z}, Integers], p}, "
+             "p = Select[Tuples[Range[-5, 5], 3], ((x^2 - 3 y^2 - z^2) /. Thread[{x, y, z} -> #]) == 0 && "
+             "GCD[#[[1]], #[[2]], #[[3]]] == 1 &]; "
+             "{Length[p] > 0, Complement[p, Flatten[Table[({x, y, z} /. s) /. "
+             "{C[1] -> a, C[2] -> b, C[3] -> c}, {a, -8, 8}, {b, -8, 8}, {c, {-1, 1}}], 3]]}]",
+             "List[True, List[]]");
+    run_test("Module[{s = Solve[2 x^2 + 3 y^2 - 5 z^2 == 0, {x, y, z}, Integers], p}, "
+             "p = Select[Tuples[Range[-5, 5], 3], ((2 x^2 + 3 y^2 - 5 z^2) /. Thread[{x, y, z} -> #]) == 0 && "
+             "GCD[#[[1]], #[[2]], #[[3]]] == 1 &]; "
+             "{Length[p] > 0, Complement[p, Flatten[Table[({x, y, z} /. s) /. "
+             "{C[1] -> a, C[2] -> b, C[3] -> c}, {a, -8, 8}, {b, -8, 8}, {c, {-1, 1}}], 3]]}]",
+             "List[True, List[]]");
+    run_test("Module[{s = Solve[x^2 + x y + y^2 - z^2 == 0, {x, y, z}, Integers], p}, "
+             "p = Select[Tuples[Range[-5, 5], 3], ((x^2 + x y + y^2 - z^2) /. Thread[{x, y, z} -> #]) == 0 && "
+             "GCD[#[[1]], #[[2]], #[[3]]] == 1 &]; "
+             "{Length[p] > 0, Complement[p, Flatten[Table[({x, y, z} /. s) /. "
+             "{C[1] -> a, C[2] -> b, C[3] -> c}, {a, -8, 8}, {b, -8, 8}, {c, {-1, 1}}], 3]]}]",
+             "List[True, List[]]");
+    run_test("Module[{s = Solve[x y - z^2 == 0, {x, y, z}, Integers], p}, "
+             "p = Select[Tuples[Range[-5, 5], 3], ((x y - z^2) /. Thread[{x, y, z} -> #]) == 0 && "
+             "GCD[#[[1]], #[[2]], #[[3]]] == 1 &]; "
+             "{Length[p] > 0, Complement[p, Flatten[Table[({x, y, z} /. s) /. "
+             "{C[1] -> a, C[2] -> b, C[3] -> c}, {a, -8, 8}, {b, -8, 8}, {c, {-1, 1}}], 3]]}]",
+             "List[True, List[]]");
+    run_test("Module[{s = Solve[4 x^2 - 5 y^2 + z^2 == 0, {x, y, z}, Integers], p}, "
+             "p = Select[Tuples[Range[-5, 5], 3], ((4 x^2 - 5 y^2 + z^2) /. Thread[{x, y, z} -> #]) == 0 && "
+             "GCD[#[[1]], #[[2]], #[[3]]] == 1 &]; "
+             "{Length[p] > 0, Complement[p, Flatten[Table[({x, y, z} /. s) /. "
+             "{C[1] -> a, C[2] -> b, C[3] -> c}, {a, -8, 8}, {b, -8, 8}, {c, {-1, 1}}], 3]]}]",
+             "List[True, List[]]");
+}
+
 /* Extended ("general") Pythagorean  x_1^2 + ... + x_k^2 == y^2  (k >= 3):
  * the stereographic parametric family. */
 static void test_general_pythagorean(void) {
     run_test("Head[Solve[x^2 + y^2 + z^2 == w^2, {x, y, z, w}, Integers]]", "List");
     run_test("Simplify[(x^2 + y^2 + z^2 - w^2) /. First[Solve["
              "x^2 + y^2 + z^2 == w^2, {x, y, z, w}, Integers]]]", "0");
-    /* A concrete parameter point is a genuine solution. */
-    run_test("{x, y, z, w} /. (First[Solve[x^2 + y^2 + z^2 == w^2, {x, y, z, w}, "
-             "Integers]] /. {C[1] -> 2, C[2] -> 1, C[3] -> 1})",
-        "List[4, 2, 4, 6]");
-    /* Five variables (four squares == a square). */
-    run_test("Simplify[(x^2 + y^2 + z^2 + w^2 - v^2) /. First[Solve["
-             "x^2 + y^2 + z^2 + w^2 == v^2, {x, y, z, w, v}, Integers]]]", "0");
+    /* Every primitive quadruple in a box: the stereographic family alone missed
+     * those with an odd first summand, (1, 2, 2, 3) and (1, 0, 0, 1). */
+    run_test("Module[{s = Solve[x^2 + y^2 + z^2 == w^2, {x, y, z, w}, Integers], p}, "
+             "p = Select[Tuples[Range[-3, 3], 4], #[[1]]^2 + #[[2]]^2 + #[[3]]^2 == #[[4]]^2 "
+             "&& Apply[GCD, #] == 1 &]; {Length[p], Complement[p, Flatten[Table["
+             "({x, y, z, w} /. s) /. {C[1] -> a, C[2] -> b, C[3] -> c, C[4] -> d, C[5] -> e}, "
+             "{a, -1, 1}, {b, -1, 1}, {c, -1, 1}, {d, -1, 1}, {e, {-1, 1}}], 5]]}]",
+             "List[60, List[]]");
+    /* Four squares: no complete polynomial family, so the root with a condition. */
+    run_test("v /. Solve[x^2 + y^2 + z^2 + w^2 == v^2, {x, y, z, w, v}, Integers] /. "
+             "{x -> 1, y -> 1, z -> 1, w -> 1}", "List[-2, 2]");
+    run_test("v /. Solve[x^2 + y^2 + z^2 + w^2 == v^2, {x, y, z, w, v}, Integers] /. "
+             "{x -> 1, y -> 1, z -> 1, w -> 0}", "List[Undefined, Undefined]");
     /* k <= 2 stays with the binary / ternary solvers (not this path). */
     run_test("Head[Solve[x^2 + y^2 == z^2, {x, y, z}, Integers]]", "List");
 }
@@ -959,6 +1007,7 @@ int main(void) {
 
     TEST(test_ternary_quadratic);
     TEST(test_ternary_general);
+    TEST(test_ternary_general_complete);
     TEST(test_general_pythagorean);
     TEST(test_bqf_parabolic);
     TEST(test_bqf_hyperbolic);

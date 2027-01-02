@@ -47,6 +47,7 @@
 #include "solvetrig.h"
 #include "solvetrigpair.h"
 #include "solve_canon.h"   /* the canonical spelling every specialist sees */
+#include "solve_restrict.h"  /* answers restricted to the Rationals or the Primes */
 #include "solve_surd.h"    /* Surd[g, n]: the real root, through an auxiliary unknown */
 #include "sym_intern.h"
 #include "sym_names.h"
@@ -1826,7 +1827,7 @@ static Expr* single_eq_product_split(const Expr* equation, const Expr* vars_list
     static uint64_t last_hash = 0;
     static bool have_last = false;
     uint64_t h = expr_hash(equation);
-    if (partial && !(have_last && h == last_hash))
+    if (partial && !(have_last && h == last_hash) && !mth_msg_ifun_suppressed())
         mth_message("Solve", "svars", "Equations may not give solutions for all \"solve\" variables.");
     if (partial) { last_hash = h; have_last = true; }
     return out;
@@ -1838,7 +1839,7 @@ static Expr* single_eq_product_split(const Expr* equation, const Expr* vars_list
 static Expr* drop_pole_rows(Expr* agg, const Expr* r, const Expr* vars) {
     Expr* bases = solve_canon_singular_bases(r, vars);
     size_t nb = bases->data.function.arg_count, n = agg->data.function.arg_count, nk = 0;
-    if (nb == 0 || n == 0) { expr_free(bases); return agg; }
+    if (n == 0) { expr_free(bases); return agg; }
     Expr** kept = (Expr**)malloc(n * sizeof(Expr*));
     mth_msg_suppress_push();
     for (size_t i = 0; i < n; i++) {
@@ -1848,6 +1849,14 @@ static Expr* drop_pole_rows(Expr* agg, const Expr* r, const Expr* vars) {
                 sv_fn2(SYM_ReplaceAll, expr_copy(bases->data.function.args[j]),
                        expr_copy(agg->data.function.args[i]))));
             pole = sv_is_true(z);
+            expr_free(z);
+        }
+        /* a pole of a function (x Cot[x] at 0) shows in the value itself */
+        for (size_t j = 0; j < r->data.function.arg_count && !pole; j++) {
+            Expr* z = eval_and_free(sv_fn2(SYM_ReplaceAll, expr_copy(r->data.function.args[j]),
+                                           expr_copy(agg->data.function.args[i])));
+            pole = z->type == EXPR_SYMBOL && (z->data.symbol.name == SYM_ComplexInfinity
+                                              || z->data.symbol.name == SYM_Indeterminate);
             expr_free(z);
         }
         if (!pole) kept[nk++] = expr_copy(agg->data.function.args[i]);
@@ -2867,8 +2876,8 @@ static int ineq_family_members(const Expr* V, const Expr* ck, Expr** excl) {
     return rc;
 }
 
-/* Conjoin `extra` (borrowed) to the condition of every ConditionalExpression
- * rule value in `row` (owned; returned, possibly rebuilt). */
+/* Conjoin `extra` (borrowed) to the condition of every rule value in `row`
+ * (owned; returned, possibly rebuilt). */
 static Expr* ineq_row_add_condition(Expr* row, const Expr* extra) {
     size_t n = row->data.function.arg_count;
     Expr** rs = (Expr**)malloc((n ? n : 1) * sizeof(Expr*));
@@ -2881,7 +2890,9 @@ static Expr* ineq_row_add_condition(Expr* row, const Expr* extra) {
             rs[j] = sv_fn2(SYM_Rule, expr_copy(r->data.function.args[0]),
                            sv_fn2(SYM_ConditionalExpression, expr_copy(v->data.function.args[0]), c));
         } else {
-            rs[j] = expr_copy((Expr*)r);
+            rs[j] = sv_fn2(SYM_Rule, expr_copy(r->data.function.args[0]),
+                           sv_fn2(SYM_ConditionalExpression, expr_copy((Expr*)v),
+                                  expr_copy((Expr*)extra)));
         }
     }
     Expr* out = expr_new_function(expr_new_symbol(SYM_List), rs, n);
@@ -2989,10 +3000,25 @@ static Expr* solve_with_inequations(const Expr* expr, const Expr* vars, const Ex
             Expr* V = eval_and_free(internal_replace_all((Expr*[]){ expr_copy(ne[i]), expr_copy(rl) }, 2));
             const Expr* ps[4];
             size_t np = ineq_collect_params(V, param_head, ps, 0, 4);
-            if (np == 1 && !ineq_has_free_symbol(V, param_head)) {
-                /* a family, exact in its integer parameter */
+            if (np >= 1 && !ineq_has_free_symbol(V, param_head)) {
+                /* a family, exact in its integer parameters; the members are
+                 * counted for one parameter, else the condition is stated */
                 Expr* excl = NULL;
-                int m = ineq_family_members(V, ps[0], &excl);
+                int m = np == 1 ? ineq_family_members(V, ps[0], &excl)
+                      : zero_test_decide(V) == ZERO_TEST_TRUE ? 0 : -1;
+                if (m < 0) {
+                    Expr* W = expr_copy(V);
+                    if (head_is(W, SYM_Times) && expr_is_numeric_like(W->data.function.args[0])) {
+                        expr_free(W);                       /* without its constant factor */
+                        W = expr_new_function(expr_new_symbol(SYM_Times),
+                            V->data.function.args + 1, V->data.function.arg_count - 1);
+                        for (size_t k = 0; k < W->data.function.arg_count; k++)
+                            expr_copy(W->data.function.args[k]);
+                        W = eval_and_free(W);
+                    }
+                    excl = eval_and_free(sv_fn2(SYM_Unequal, W, expr_new_integer(0)));
+                    m = sv_is_true(excl) ? 1 : 2;
+                }
                 if (m == 0) keep = false;
                 else if (m == 2) nrow = ineq_row_add_condition(nrow, excl);
                 expr_free(excl);
@@ -3020,6 +3046,110 @@ done:
     free(eqs);
     for (size_t i = 0; i < nne; i++) expr_free(ne[i]);
     free(ne);
+    return out;
+}
+
+/* ---- Inequalities alone -------------------------------------------------- *
+ *
+ * Solve[x^2 < 4, x]: the solution set, from Reduce, is a union of isolated
+ * points and of regions.  A point is a row of rules; a region leaves every
+ * unknown free and is the row {} with Solve::fulldim, as for inequations. */
+
+/* An And / Or / Not of ordering relations (and inequations), one at least? */
+static bool solve_ordering_only(const Expr* e, bool* ordering) {
+    if (head_is(e, SYM_And) || head_is(e, SYM_Or) || head_is(e, SYM_List) || head_is(e, SYM_Not)) {
+        for (size_t i = 0; i < e->data.function.arg_count; i++)
+            if (!solve_ordering_only(e->data.function.args[i], ordering)) return false;
+        return true;
+    }
+    if (head_is(e, SYM_Unequal)) return true;
+    if (!head_is(e, SYM_Less) && !head_is(e, SYM_LessEqual) && !head_is(e, SYM_Greater)
+        && !head_is(e, SYM_GreaterEqual) && !head_is(e, SYM_Inequality)) return false;
+    *ordering = true;
+    return true;
+}
+static bool solve_only_inequalities(const Expr* e) {
+    bool ordering = false;
+    return solve_ordering_only(e, &ordering) && ordering;
+}
+
+static bool solve_has_equal(const Expr* e) {
+    if (head_is(e, SYM_Equal)) return true;
+    if (e->type != EXPR_FUNCTION) return false;
+    for (size_t i = 0; i < e->data.function.arg_count; i++)
+        if (solve_has_equal(e->data.function.args[i])) return true;
+    return false;
+}
+
+/* The conjunction b of `v == constant`, one for each unknown, as a row of
+ * rules in the order of the unknowns; NULL for any other shape. */
+static Expr* solve_point_row(const Expr* b, Expr* const* vs, size_t nv) {
+    size_t nc = head_is(b, SYM_And) ? b->data.function.arg_count : 1;
+    if (nc != nv) return NULL;
+    Expr** rules = (Expr**)calloc(nv, sizeof(Expr*));
+    bool ok = true;
+    for (size_t j = 0; j < nv && ok; j++) {
+        for (size_t i = 0; i < nc && !rules[j]; i++) {
+            const Expr* c = head_is(b, SYM_And) ? b->data.function.args[i] : b;
+            if (head_is(c, SYM_Equal) && c->data.function.arg_count == 2
+                && expr_eq(c->data.function.args[0], vs[j]))
+                rules[j] = sv_fn2(SYM_Rule, expr_copy(vs[j]), expr_copy(c->data.function.args[1]));
+        }
+        ok = rules[j] != NULL;
+        for (size_t k = 0; ok && k < nv; k++)
+            ok = !mentions_any_solve_var(rules[j]->data.function.args[1], vs[k]);
+    }
+    Expr* row = ok ? expr_new_function(expr_new_symbol(SYM_List), rules, nv) : NULL;
+    if (!ok) for (size_t j = 0; j < nv; j++) expr_free(rules[j]);
+    free(rules);
+    return row;
+}
+
+static Expr* solve_inequalities(const Expr* expr, const Expr* vars, const Expr* dom) {
+    if (dom && dom->type == EXPR_SYMBOL && dom->data.symbol.name == SYM_Complexes) return NULL;
+    if (has_free_parameter(expr, vars)) return NULL;
+    Expr* args[3] = { expr_copy((Expr*)expr), expr_copy((Expr*)vars),
+                      expr_copy((Expr*)dom) };
+    if (head_is(args[0], SYM_List)) {                   /* a List is a conjunction */
+        expr_free(args[0]);
+        args[0] = eval_and_free(sv_fn2(SYM_Apply, expr_new_symbol(SYM_And), expr_copy((Expr*)expr)));
+    }
+    Expr* f = eval_and_free(expr_new_function(expr_new_symbol(SYM_Reduce), args, dom ? 3 : 2));
+    Expr* const* vs = head_is(vars, SYM_List) ? vars->data.function.args : (Expr* const*)&vars;
+    size_t nv = head_is(vars, SYM_List) ? vars->data.function.arg_count : 1;
+    Expr* out = NULL;
+    if (head_is(f, SYM_Reduce)) { expr_free(f); return NULL; }
+    if (f->type == EXPR_SYMBOL && f->data.symbol.name == SYM_False) {
+        expr_free(f);
+        return expr_new_function(expr_new_symbol(SYM_List), NULL, 0);
+    }
+    bool continuous = !dom || dom->data.symbol.name == SYM_Reals;
+    size_t nb = head_is(f, SYM_Or) ? f->data.function.arg_count : 1, k = 0;
+    Expr** rows = (Expr**)malloc((nb + 1) * sizeof(Expr*));
+    bool ok = true, region = false;
+    for (size_t i = 0; i < nb && ok; i++) {
+        const Expr* b = head_is(f, SYM_Or) ? f->data.function.args[i] : f;
+        Expr* row = solve_point_row(b, vs, nv);
+        if (row) rows[k++] = row;
+        else if (continuous && !solve_has_equal(b)) region = true;
+        else ok = false;        /* a curve, or infinitely many integers */
+    }
+    if (ok) {
+        if (region) {
+            rows[k++] = expr_new_function(expr_new_symbol(SYM_List), NULL, 0);
+            if (!mth_msg_ifun_suppressed())
+                mth_message("Solve", "fulldim", "The solution set contains a full-dimensional "
+                            "component; use Reduce for complete solution information.");
+        }
+        out = expr_new_function(expr_new_symbol(SYM_List), rows, k);
+    } else {
+        for (size_t i = 0; i < k; i++) expr_free(rows[i]);
+        if (!continuous && !mth_msg_ifun_suppressed())
+            mth_message("Solve", "nsmet", "This system cannot be solved with the methods "
+                        "available to Solve. Try Reduce or FindInstance instead.");
+    }
+    free(rows);
+    expr_free(f);
     return out;
 }
 
@@ -3236,6 +3366,11 @@ static Expr* builtin_solve_impl(Expr* res) {
      * declined rewrite leaves the call as it was written. */
     if (!opts.modulus) {
         Expr* kp = solve_canon_keep_poles(res->data.function.args[0], vars, false);
+        /* Over the Integers an isolated solution may sit on a pole of any
+         * denominator: (0, 0) in 4 (x + y) == x y, from 1/x + 1/y == 1/4. */
+        bool all = dom && dom->type == EXPR_SYMBOL && dom->data.symbol.name == SYM_Integers
+                && is_multi_var_list(vars);
+        if (!kp) kp = solve_canon_clear_poles(res->data.function.args[0], vars, all);
         if (kp) {
             Expr** na = (Expr**)malloc(argc * sizeof(Expr*));
             na[0] = kp;
@@ -3525,6 +3660,60 @@ static Expr* builtin_solve_impl(Expr* res) {
     if (opts.modulus) {
         out = solvemod_solve_modular(expr, vars, dom, opts.modulus);
         expr_free(expr);
+        goto solve_finish;
+    }
+
+    /* Inequalities alone: their isolated solutions, and {} for a region. */
+    if (solve_only_inequalities(expr)) {
+        out = solve_inequalities(expr, vars, dom);
+        expr_free(expr);
+        if (!out) {
+            expr_free(vars_subst);
+            free(subs);
+            return NULL;
+        }
+        dom = NULL;
+        goto solve_finish;
+    }
+
+    /* Several unknowns, parameters or side conditions over the Rationals: the
+     * specialists' rational filters keep only concrete rational values, so
+     * 2 x + 3 y == 1 and a x == 1 were {}.  The real answer, restricted.  Over
+     * the Primes: the integer answer with every unknown >= 2, restricted, or
+     * the real one where the integer engine has none. */
+    bool primes = dom && dom->type == EXPR_SYMBOL && dom->data.symbol.name == SYM_Primes;
+    if (primes || (dom && dom->type == EXPR_SYMBOL && dom->data.symbol.name == SYM_Rationals
+                   && (!head_is(expr, SYM_Equal) || is_multi_var_list(vars)
+                       || has_free_parameter(expr, vars)))) {
+        bool list = head_is(vars, SYM_List);
+        Expr* const* vs = list ? vars->data.function.args : &vars;
+        int nv = list ? (int)vars->data.function.arg_count : 1;
+        size_t n = res->data.function.arg_count;
+        Expr* base = NULL;
+        for (int pass = primes ? 0 : 1; pass < 2 && !base; pass++) {
+            size_t na = 0;
+            Expr** args = (Expr**)malloc((n + 3) * sizeof(Expr*));
+            bool lone = nv == 1 && head_is(expr, SYM_Equal);
+            args[na++] = pass == 0 && !lone ? solve_restrict_prime_bounds(expr, vs, nv)
+                                            : expr_copy(expr);
+            args[na++] = expr_copy(vars);
+            args[na++] = expr_new_symbol(pass == 0 ? SYM_Integers : SYM_Reals);
+            for (size_t i = 2; i < n; i++)
+                if (head_is(res->data.function.args[i], SYM_Rule)
+                    || head_is(res->data.function.args[i], SYM_RuleDelayed))
+                    args[na++] = expr_copy(res->data.function.args[i]);
+            base = eval_and_free(expr_new_function(expr_new_symbol(SYM_Solve), args, na));
+            free(args);
+            if (!head_is(base, SYM_List)) { expr_free(base); base = NULL; }
+        }
+        expr_free(expr);
+        if (!base) {
+            expr_free(vars_subst);
+            free(subs);
+            return NULL;
+        }
+        out = solve_restrict_rows(base, dom);
+        dom = NULL;                         /* no real or integer filter below */
         goto solve_finish;
     }
 
@@ -4028,6 +4217,8 @@ void solve_init(void) {
         "Solve[expr, vars, dom]\n"
         "\tSolves over the domain dom.  Default Complexes; Reals filters\n"
         "\tdown to real roots via per-degree discriminant and sign tests;\n"
+        "\tRationals and Primes restrict the solutions, with an Element\n"
+        "\tcondition on free unknowns and parameters;\n"
         "\tIntegers finds all integer solutions.  For a single univariate\n"
         "\tpolynomial it filters the roots to concrete integers; a\n"
         "\tpolynomial equation or system with constraints invokes a\n"
@@ -4097,12 +4288,12 @@ void solve_init(void) {
         "\tfree parameters, ConditionalExpression) are kept.  Default:\n"
         "\tAutomatic (per-specialist verification, e.g. radicals).");
     symtab_set_docstring("Modulus",
-        "Modulus is an option for Solve.  Solve[poly == 0, x, Modulus -> p]\n"
-        "\tsolves a single-variable polynomial equation over the finite\n"
-        "\tring Z/pZ by residue enumeration, returning {{x -> r}, ...}\n"
-        "\twith r ascending in [0, p).  Supported for 2 <= p <= 100000;\n"
-        "\tsystems, multivariable specs, non-polynomial equations, or an\n"
-        "\tout-of-range modulus leave Solve unevaluated.");
+        "Modulus is an option for Solve and Reduce.\n"
+        "Solve[eqns, vars, Modulus -> n]\n"
+        "\tsolves polynomial equations and inequations over Z/nZ for an\n"
+        "\tinteger n >= 2, prime or composite, returning the residues\n"
+        "\tin [0, n) in ascending order.  Equations that are not\n"
+        "\tpolynomial or have a parameter leave Solve unevaluated.");
 
     solvepoly_init();
     solvelinsys_init();

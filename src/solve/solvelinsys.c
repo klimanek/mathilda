@@ -365,7 +365,8 @@ static void warn_svars(uint64_t input_hash) {
     static uint64_t last_warned_hash = 0;
     if (input_hash == last_warned_hash) return;
     last_warned_hash = input_hash;
-    mth_message("Solve", "svars", "Equations may not give solutions for all \"solve\" variables.");
+    if (!mth_msg_ifun_suppressed())   /* advice about Solve, not for Reduce */
+        mth_message("Solve", "svars", "Equations may not give solutions for all \"solve\" variables.");
 }
 
 /* ------------------------------------------------------------------ *

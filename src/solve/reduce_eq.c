@@ -12,6 +12,7 @@
 #include "eval.h"
 #include "message.h"     /* mth_msg_suppress_push/pop */
 #include "reduce_logsum.h"
+#include "reduce_kernel.h"
 #include "solve.h"        /* solve_ifun_incomplete_count */
 #include "sym_names.h"
 #include "zero_test.h"
@@ -1149,6 +1150,10 @@ static Expr* parametric_root_condition(const Expr* poly, const Expr* var,
         (Expr*[]){ expr_new_integer(0), r }, 2);
 }
 
+/* poly == 0 through Solve: every case when the parameters are generic. */
+static Expr* reduce_eq_by_solve(const Expr* poly, const Expr* var,
+                                const Expr* dom, const ReduceOpts* opts);
+
 Expr* reduce_eq_transcendental(const Expr* poly, const Expr* var,
                                const Expr* dom, const ReduceOpts* opts) {
     /* A sum of logarithms with parameters over the Complexes: Solve's fused
@@ -1159,6 +1164,15 @@ Expr* reduce_eq_transcendental(const Expr* poly, const Expr* var,
         Expr* r = reduce_log_sum(poly, var);
         if (r) return r;
     }
+    /* Parameters: Solve's answer is the generic one (reduce_kernel.h). */
+    Expr* r = reduce_kernel_equation(poly, var, dom, opts, reduce_eq_by_solve);
+    if (!r) r = reduce_eq_by_solve(poly, var, dom, opts);
+    /* Solve has no complete answer for the product: factor by factor. */
+    return r ? r : reduce_product_equation(poly, var, dom, opts);
+}
+
+static Expr* reduce_eq_by_solve(const Expr* poly, const Expr* var,
+                                const Expr* dom, const ReduceOpts* opts) {
     /* Re-enter Solve[poly == 0, var (, dom)]; base args are adopted by the
      * Solve call.  The domain is always explicit: without one Solve may answer
      * with the principal or the real branches of an inverse function (x E^x == 1

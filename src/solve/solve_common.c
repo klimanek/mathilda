@@ -844,7 +844,8 @@ void si_warn_free_symbols(const SICtx* c, Expr** conj, int ncj) {
         uint64_t h = expr_hash(c->original);
         if (have_last && h == last_hash) return;
         last_hash = h; have_last = true;
-        mth_message("Solve", "svars", "Equations may not give solutions for all \"solve\" variables.");
+        if (!mth_msg_ifun_suppressed())   /* advice about Solve, not for Reduce */
+            mth_message("Solve", "svars", "Equations may not give solutions for all \"solve\" variables.");
         return;                                              /* emit only once */
     }
 }

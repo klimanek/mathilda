@@ -66,6 +66,7 @@
 #include "common.h"
 #include "eval.h"
 #include "expr.h"
+#include "numeric.h"   /* arg_is_inexact */
 #include "sym_names.h"
 
 /* ------------------------------------------------------------------ *
@@ -867,6 +868,125 @@ Expr* solve_canon_keep_poles(const Expr* stmt, const Expr* vars, bool keep_zero)
     if (lost) out = expr_new_function(expr_new_symbol(SYM_And), a, n);
     else for (size_t i = 0; i < n; i++) expr_free(a[i]);
     free(a);
+    return out;
+}
+
+/* The bases b of the negative rational powers of `e` that carry a variable
+ * and that Together clears (the denominators), deduplicated.  Not those inside
+ * a function: E^(1/x) keeps its pole whatever is cleared. */
+static void sc_denominators(const Expr* e, Expr* const* vs, size_t nv,
+                            Expr*** out, size_t* n, size_t* cap) {
+    if (!e || e->type != EXPR_FUNCTION || !sc_has_var(e, vs, nv)) return;
+    if (sc_is(e, SYM_Power) && e->data.function.arg_count == 2
+        && sc_negative_rational(e->data.function.args[1])
+        && sc_has_var(e->data.function.args[0], vs, nv)) {
+        const Expr* b = e->data.function.args[0];
+        bool seen = false;
+        for (size_t i = 0; i < *n && !seen; i++) seen = expr_eq((*out)[i], b);
+        if (!seen) sc_push(out, n, cap, expr_copy((Expr*)b));
+    }
+    if (!sc_is(e, SYM_Plus) && !sc_is(e, SYM_Times) && !sc_is(e, SYM_Equal)
+        && !(sc_is(e, SYM_Power) && e->data.function.arg_count == 2
+             && e->data.function.args[1]->type == EXPR_INTEGER)) return;
+    for (size_t i = 0; i < e->data.function.arg_count; i++)
+        sc_denominators(e->data.function.args[i], vs, nv, out, n, cap);
+}
+
+static bool sc_polynomial_in(const Expr* e, Expr* const* vs, size_t nv) {
+    Expr** v = (Expr**)malloc((nv ? nv : 1) * sizeof(Expr*));
+    for (size_t i = 0; i < nv; i++) v[i] = expr_copy(vs[i]);
+    Expr* q = eval_and_free(sc_fn2(SYM_PolynomialQ, expr_copy((Expr*)e),
+                                   expr_new_function(expr_new_symbol(SYM_List), v, nv)));
+    free(v);
+    bool yes = q->type == EXPR_SYMBOL && q->data.symbol.name == SYM_True;
+    expr_free(q);
+    return yes;
+}
+
+/* One equation (borrowed) as  numerator == 0 && b != 0 ...  appended to `a`;
+ * false (nothing appended) when no denominator needs a condition. */
+static bool sc_clear_equation(const Expr* eq, Expr* const* vs, size_t nv, bool all,
+                              Expr*** a, size_t* n, size_t* cap) {
+    Expr** b = NULL;
+    size_t nb = 0, capb = 0;
+    sc_denominators(eq, vs, nv, &b, &nb, &capb);
+    if (nb == 0) { free(b); return false; }
+    Expr* num = eval_and_free(sc_fn1(SYM_Numerator, sc_fn1(SYM_Together,
+        sc_fn2(SYM_Plus, expr_copy(eq->data.function.args[0]),
+               sc_fn2(SYM_Times, expr_new_integer(-1), expr_copy(eq->data.function.args[1]))))));
+    bool zero = sc_is_exact_zero(num);
+    bool npoly = sc_polynomial_in(num, vs, nv);
+    size_t n0 = *n;
+    for (size_t j = 0; j < nb && (all || !zero); j++) {
+        bool keep;
+        if (npoly && sc_polynomial_in(b[j], vs, nv)) {
+            /* A common zero needs a common factor, in one variable and with
+             * numeric coefficients; otherwise it may appear for special
+             * values (a - b x and x at a == 0). */
+            Expr* g = eval_and_free(sc_fn2(SYM_PolynomialGCD, expr_copy(num), expr_copy(b[j])));
+            keep = zero || sc_has_var(g, vs, nv);
+            expr_free(g);
+            if (!keep && all && !zero) {
+                Expr* co = eval_and_free(sc_fn1(SYM_Variables,
+                    sc_fn2(SYM_List, expr_copy(num), expr_copy(b[j]))));
+                keep = !(nv == 1 && sc_is(co, SYM_List) && co->data.function.arg_count <= 1);
+                expr_free(co);
+            }
+        } else {
+            keep = all;
+        }
+        if (keep) sc_push(a, n, cap, sc_fn2(SYM_Unequal, expr_copy(b[j]), expr_new_integer(0)));
+    }
+    for (size_t j = 0; j < nb; j++) expr_free(b[j]);
+    free(b);
+    if (*n == n0) { expr_free(num); return false; }
+    sc_push(a, n, cap, sc_fn2(SYM_Equal, num, expr_new_integer(0)));
+    return true;
+}
+
+static Expr* sc_clear_poles(const Expr* stmt, Expr* const* vs, size_t nv, bool all, bool* hit) {
+    Expr** a = NULL;
+    size_t n = 0, cap = 0;
+    if (sc_is(stmt, SYM_Equal) && stmt->data.function.arg_count == 2) {
+        if (!sc_clear_equation(stmt, vs, nv, all, &a, &n, &cap)) {
+            free(a);
+            return expr_copy((Expr*)stmt);
+        }
+        *hit = true;
+        Expr* out = expr_new_function(expr_new_symbol(SYM_And), a, n);
+        free(a);
+        return out;
+    }
+    if (sc_is(stmt, SYM_And) || sc_is(stmt, SYM_List) || (all && sc_is(stmt, SYM_Or))) {
+        for (size_t i = 0; i < stmt->data.function.arg_count; i++)
+            sc_push(&a, &n, &cap, sc_clear_poles(stmt->data.function.args[i], vs, nv, all, hit));
+        /* an And may now sit inside a List: And means the same */
+        Expr* h = sc_is(stmt, SYM_Or) ? expr_new_symbol(SYM_Or) : expr_new_symbol(SYM_And);
+        Expr* out = expr_new_function(h, a, n);
+        free(a);
+        return out;
+    }
+    return expr_copy((Expr*)stmt);
+}
+
+static bool sc_has_inexact(const Expr* e) {
+    if (e->type == EXPR_FUNCTION) {
+        for (size_t i = 0; i < e->data.function.arg_count; i++)
+            if (sc_has_inexact(e->data.function.args[i])) return true;
+        return false;
+    }
+    return arg_is_inexact(e);
+}
+
+Expr* solve_canon_clear_poles(const Expr* stmt, const Expr* vars, bool all) {
+    if (!stmt || !vars || sc_has_inexact(stmt)) return NULL;
+    const Expr* holder = NULL;
+    Expr* const* vs;
+    size_t nv;
+    sc_var_array(vars, &holder, &vs, &nv);
+    bool hit = false;
+    Expr* out = sc_clear_poles(stmt, vs, nv, all, &hit);
+    if (!hit) { expr_free(out); return NULL; }
     return out;
 }
 

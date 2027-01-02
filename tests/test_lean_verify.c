@@ -236,10 +236,13 @@ static void test_review_domain(void) {
 
 static void test_review_solve(void) {
     test_mute_messages();
-    /* Finding 3: Solve's spurious root x = 1 zeroes a denominator; Lean's
-     * x / 0 = 0 accepted it. */
-    check_true("Certify[Solve[(x-1)/(x^2-1) == (x-1)/(2 x - 2), x]][\"Verified\"] === False");
-    check_true("Certify[Solve[(x-1)/(x^2-1) == 1/2, x]][\"Verified\"] === False");
+    /* Finding 3: a spurious root x = 1 zeroes a denominator; Lean's x / 0 = 0
+     * accepted it.  (Solve no longer returns it: the test hook does.) */
+    assert_eval_eq("Lean`Private`$solveOverride = {{x -> 1}}; "
+                   "leanSO = {Certify[Solve[(x-1)/(x^2-1) == (x-1)/(2 x - 2), x]][\"Verified\"], "
+                   "Certify[Solve[(x-1)/(x^2-1) == 1/2, x]][\"Verified\"]}; "
+                   "Lean`Private`$solveOverride = None; leanSO", "{False, False}", 0);
+    check_true("Certify[Solve[6/(x^2-1) == 4/(2 x - 2), x]][\"Verified\"] === True");
     check_true("Certify[Solve[x^2 + 1/(x-1) == 1 + 1/(x-1), x]][\"Verified\"] === True");
     /* Finding 7: the inequalities / Unequal are part of the statement. */
     assert_eval_eq("leanS7 = Certify[Solve[x^2 == 1 && x > 0, x]]; Null", "Null", 0);
@@ -792,9 +795,10 @@ static void test_refute_verify(void) {
     /* An algebraic witness has no kernel proof: Exact-only. */
     check_true("Quiet[Refute[Implies[x^2 + 4 == 0, x == 7]]][\"Verified\"] === "
                "Missing[\"Exact\", True]");
-    /* A closed fact (Solve's spurious root zeroes a denominator). */
-    assert_eval_eq("leanCS = Quiet[Certify[Solve[(x - 1)/(x^2 - 1) == (x - 1)/(2 x - 2), x]]]; "
-                   "Null", "Null", 0);
+    /* A closed fact (a spurious root zeroes a denominator). */
+    assert_eval_eq("Lean`Private`$solveOverride = {{x -> 1}}; "
+                   "leanCS = Quiet[Certify[Solve[(x - 1)/(x^2 - 1) == (x - 1)/(2 x - 2), x]]]; "
+                   "Lean`Private`$solveOverride = None; Null", "Null", 0);
     check_true("leanCS[\"Verified\"] === False && leanCS[\"Refuted\"] === True && "
                "leanCS[\"Counterexample\"] === {}");
     /* A wrong antiderivative claim: Exact-only refutation, no Lean source. */

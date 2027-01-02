@@ -75,4 +75,15 @@ Expr* solve_canon_singular_bases(const Expr* e, const Expr* vars);
  * one.  `keep_zero` also rewrites an equation whose residual is 0. */
 Expr* solve_canon_keep_poles(const Expr* stmt, const Expr* vars, bool keep_zero);
 
+/* Clearing denominators forgets the poles that are zeros of the cleared
+ * numerator: (x^2 - 1)/(x - 1) == 2 becomes x^2 - 2 x + 1 == 0, whose root 1 is
+ * a pole, and a/x == b becomes a - b x == 0, which holds at x == 0 when
+ * a == 0.  Every equation of `stmt` (an Equal, or a List/And of relations)
+ * with such a denominator b is replaced by  numerator == 0 && b != 0.  With
+ * `all` false (Solve: generic solutions) only a denominator that shares a
+ * polynomial factor with the numerator counts; with `all` (Reduce) every one
+ * that may vanish together with it for some parameter values, and the
+ * statement may contain Or.  NULL when nothing changes. */
+Expr* solve_canon_clear_poles(const Expr* stmt, const Expr* vars, bool all);
+
 #endif /* SOLVE_CANON_H */

@@ -546,7 +546,7 @@ static long pl_log_multiplier(long k, const mpq_t m, const mpq_t r) {
 
 static bool pl_rational(const Expr* e, mpq_t q) {
     if (expr_is_integer_like(e)) {
-        expr_to_mpz(e, mpq_numref(q));
+        expr_set_mpz(e, mpq_numref(q));
         mpz_set_ui(mpq_denref(q), 1);
         return true;
     }
@@ -554,8 +554,8 @@ static bool pl_rational(const Expr* e, mpq_t q) {
         && e->data.function.arg_count == 2
         && expr_is_integer_like(e->data.function.args[0])
         && expr_is_integer_like(e->data.function.args[1])) {
-        expr_to_mpz(e->data.function.args[0], mpq_numref(q));
-        expr_to_mpz(e->data.function.args[1], mpq_denref(q));
+        expr_set_mpz(e->data.function.args[0], mpq_numref(q));
+        expr_set_mpz(e->data.function.args[1], mpq_denref(q));
         mpq_canonicalize(q);
         return true;
     }

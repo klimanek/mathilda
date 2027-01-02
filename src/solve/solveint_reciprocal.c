@@ -161,6 +161,13 @@ bool si_solve_reciprocal(SICtx* c, SearchState* st) {
     if (!si_reciprocal_detect(c->eq[0], c->n, active, &ka, c_full, a)) {
         mpz_clear(c_full); mpz_clear(a); return false;
     }
+    /* The recursion enumerates unit fractions with positive denominators only.
+     * With a sign left open (1/x + 1/y == 1/4 has x == -12, y == 3) another
+     * method has to answer, or none. */
+    for (int j = 0; j < ka; j++)
+        if (!(c->has_lo[active[j]] && c->lo[active[j]] >= 1)) {
+            mpz_clear(c_full); mpz_clear(a); return false;
+        }
     int order[SI_MAX_VARS];
     bool emit_perms = false;
     if (!si_build_total_order(c, active, ka, order)) {

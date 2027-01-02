@@ -369,6 +369,9 @@ int element_decide(const Expr* x, const char* dom, const AssumeCtx* ctx) {
     }
 
     if (strcmp(dom, "Primes") == 0) {
+        /* the positive primes, although PrimeQ[-2] is True */
+        if ((x->type == EXPR_INTEGER && x->data.integer < 2)
+            || (x->type == EXPR_BIGINT && mpz_sgn(x->data.bigint) < 0)) return 0;
         if (x->type == EXPR_INTEGER || x->type == EXPR_BIGINT) {
             Expr* primeq = call_unary_copy("PrimeQ", x);
             int ans = -1;

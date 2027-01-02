@@ -2,10 +2,11 @@
 Matrix of 408 problems (802 Solve/Reduce calls) judged by an independent numeric checker; compared with Maxima, FriCAS, PARI and the reference kernel.
 - [x] Baseline v0.7770: ok 533, declined 182, incomplete 53, wrong 13, echo 13
 - [x] #362: Lambert branches 0 and -1, exact w E^w, Reduce complete-or-declines (v0.7771)
-- [ ] Reduce soundness: poles kept, parameter degeneracies of transcendental equations, Tan[x] == I
-- [ ] Domains: Rationals gives {} for a circle / a line; 1/x + 1/y == 1/4 over Integers misses negatives; a x == 1 with Modulus
-- [ ] Modulus: large primes, composite and mixed systems
-- [ ] Primes domain
+- [x] (v0.7772) Reduce soundness: poles kept, parameter degeneracies of transcendental equations, Tan[x] == I
+- [x] (v0.7772) Domains: Rationals gives {} for a circle / a line; 1/x + 1/y == 1/4 over Integers misses negatives; a x == 1 with Modulus
+- [x] (v0.7772) Modulus: large primes, composite and mixed systems
+- [x] (v0.7772) Primes domain
+- [x] (v0.7772) Integers: ternary quadratics and x^2+y^2+z^2==w^2 families complete with integer parameters
 - [ ] Generalised Lambert (x Log[x], x^x, x^2 == 2^x, x^2 E^x)
 
 # Struve / Anger-Weber / Kelvin / MeijerG fix campaign (user 2027-01-01; review scratchpad/struve_meijer_review/REPORT.md; brief scratchpad/sfcamp/BRIEF.md)

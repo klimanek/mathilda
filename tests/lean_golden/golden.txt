@@ -918,24 +918,24 @@ Tier: 0
 TrustedSteps: {}
 Verified: Missing["NotChecked"]
 Summary: ProofObject[«Identity» Verified: Missing[NotChecked] | Lean Tier 0 | T s]
-=== 38 HoldForm[Certify[Solve[(x - 1)/(x^2 - 1) == (x - 1)/(2*x - 2), x], Verify -> False]]
-Messages: {HoldForm[Power::infy], HoldForm[Infinity::indet], HoldForm[Power::infy], HoldForm[Infinity::indet]}
+=== 38 HoldForm[Certify[Solve[6/(x^2 - 1) == 4/(2*x - 2), x], Verify -> False]]
+Messages: {}
 Head: ProofObject
 Axioms: {}
 Cached: False
-Certificate: <|"Completeness" -> False, "Solutions" -> {{x -> 1}}, "Denominators" -> {-1 + x^2, -2 + 2*x}|>
+Certificate: <|"Completeness" -> False, "Solutions" -> {{x -> 2}}, "Denominators" -> {-1 + x^2, -2 + 2*x}|>
 Domain: Rationals
 Engine: "Lean"
 Hypotheses: {}
-Input: HoldForm[Solve[(x - 1)/(x^2 - 1) == (x - 1)/(2*x - 2), x]]
+Input: HoldForm[Solve[6/(x^2 - 1) == 4/(2*x - 2), x]]
 Kind: "Roots"
-LeanSource: "set_option autoImplicit false\n\n<<PRELUDE>>\nset_option maxHeartbeats 2400000 in\ntheorem mathilda_cert_1 :\n    (1 ^ 2 - 1 : Rat) ≠ 0 ∧ (2 * 1 - 2 : Rat) ≠ 0 ∧ ((1 - 1) / (1 ^ 2 - 1) : Rat) = (1 - 1) / (2 * 1 - 2) := by\n  decide +kernel\n\ntheorem mathilda_cert_1_footer :\n    (1 ^ 2 - 1 : Rat) ≠ 0 ∧ (2 * 1 - 2 : Rat) ≠ 0 ∧ ((1 - 1) / (1 ^ 2 - 1) : Rat) = (1 - 1) / (2 * 1 - 2) :=\n  mathilda_cert_1\n#print axioms mathilda_cert_1_footer\n"
-LeanTheorem: "(1 ^ 2 - 1 : Rat) ≠ 0 ∧ (2 * 1 - 2 : Rat) ≠ 0 ∧ ((1 - 1) / (1 ^ 2 - 1) : Rat) = (1 - 1) / (2 * 1 - 2)"
+LeanSource: "set_option autoImplicit false\n\n<<PRELUDE>>\nset_option maxHeartbeats 2400000 in\ntheorem mathilda_cert_1 :\n    (2 ^ 2 - 1 : Rat) ≠ 0 ∧ (2 * 2 - 2 : Rat) ≠ 0 ∧ (6 / (2 ^ 2 - 1) : Rat) = 4 / (2 * 2 - 2) := by\n  decide +kernel\n\ntheorem mathilda_cert_1_footer :\n    (2 ^ 2 - 1 : Rat) ≠ 0 ∧ (2 * 2 - 2 : Rat) ≠ 0 ∧ (6 / (2 ^ 2 - 1) : Rat) = 4 / (2 * 2 - 2) :=\n  mathilda_cert_1\n#print axioms mathilda_cert_1_footer\n"
+LeanTheorem: "(2 ^ 2 - 1 : Rat) ≠ 0 ∧ (2 * 2 - 2 : Rat) ≠ 0 ∧ (6 / (2 ^ 2 - 1) : Rat) = 4 / (2 * 2 - 2)"
 LeanVersion: Missing["NotChecked"]
 Logs: {}
 ProofScript: "by\n  decide +kernel"
-Result: {{x -> 1}}
-Theorem: HoldForm[HoldForm[-1 + 1^2 != 0 && -2 + 2*1 != 0 && (-1 + 1)/(-1 + 1^2) == (-1 + 1)/(-2 + 2*1)]]
+Result: {{x -> 2}}
+Theorem: HoldForm[HoldForm[-1 + 2^2 != 0 && -2 + 2*2 != 0 && 6/(-1 + 2^2) == 4/(-2 + 2*2)]]
 Tier: 0
 TrustedSteps: {"completeness: that Solve returned every solution (only soundness -- each solution satisfies each constraint, with every denominator nonzero -- is certified)"}
 Verified: Missing["NotChecked"]
@@ -3731,24 +3731,24 @@ Tier: 0
 TrustedSteps: {}
 Verified: Missing["NotChecked"]
 Summary: ProofObject[«Identity» Verified: Missing[NotChecked] | Lean Tier 0 | T s]
-=== 246 HoldForm[Certify[Solve[(x - 1)/(x^2 - 1) == 1/2, x], Verify -> False]]
-Messages: {HoldForm[Power::infy], HoldForm[Infinity::indet]}
+=== 246 HoldForm[Certify[Solve[(x - 1)/(x^2 - 1) == 1/3, x], Verify -> False]]
+Messages: {}
 Head: ProofObject
 Axioms: {}
 Cached: False
-Certificate: <|"Completeness" -> False, "Solutions" -> {{x -> 1}}, "Denominators" -> {-1 + x^2}|>
+Certificate: <|"Completeness" -> False, "Solutions" -> {{x -> 2}}, "Denominators" -> {-1 + x^2}|>
 Domain: Rationals
 Engine: "Lean"
 Hypotheses: {}
-Input: HoldForm[Solve[(x - 1)/(x^2 - 1) == 1/2, x]]
+Input: HoldForm[Solve[(x - 1)/(x^2 - 1) == 1/3, x]]
 Kind: "Roots"
-LeanSource: "set_option autoImplicit false\n\n<<PRELUDE>>\nset_option maxHeartbeats 2400000 in\ntheorem mathilda_cert_1 :\n    (1 ^ 2 - 1 : Rat) ≠ 0 ∧ ((1 - 1) / (1 ^ 2 - 1) : Rat) = (1 / 2 : Rat) := by\n  decide +kernel\n\ntheorem mathilda_cert_1_footer :\n    (1 ^ 2 - 1 : Rat) ≠ 0 ∧ ((1 - 1) / (1 ^ 2 - 1) : Rat) = (1 / 2 : Rat) :=\n  mathilda_cert_1\n#print axioms mathilda_cert_1_footer\n"
-LeanTheorem: "(1 ^ 2 - 1 : Rat) ≠ 0 ∧ ((1 - 1) / (1 ^ 2 - 1) : Rat) = (1 / 2 : Rat)"
+LeanSource: "set_option autoImplicit false\n\n<<PRELUDE>>\nset_option maxHeartbeats 2400000 in\ntheorem mathilda_cert_1 :\n    (2 ^ 2 - 1 : Rat) ≠ 0 ∧ ((2 - 1) / (2 ^ 2 - 1) : Rat) = (1 / 3 : Rat) := by\n  decide +kernel\n\ntheorem mathilda_cert_1_footer :\n    (2 ^ 2 - 1 : Rat) ≠ 0 ∧ ((2 - 1) / (2 ^ 2 - 1) : Rat) = (1 / 3 : Rat) :=\n  mathilda_cert_1\n#print axioms mathilda_cert_1_footer\n"
+LeanTheorem: "(2 ^ 2 - 1 : Rat) ≠ 0 ∧ ((2 - 1) / (2 ^ 2 - 1) : Rat) = (1 / 3 : Rat)"
 LeanVersion: Missing["NotChecked"]
 Logs: {}
 ProofScript: "by\n  decide +kernel"
-Result: {{x -> 1}}
-Theorem: HoldForm[HoldForm[-1 + 1^2 != 0 && (-1 + 1)/(-1 + 1^2) == 1/2]]
+Result: {{x -> 2}}
+Theorem: HoldForm[HoldForm[-1 + 2^2 != 0 && (-1 + 2)/(-1 + 2^2) == 1/3]]
 Tier: 0
 TrustedSteps: {"completeness: that Solve returned every solution (only soundness -- each solution satisfies each constraint, with every denominator nonzero -- is certified)"}
 Verified: Missing["NotChecked"]

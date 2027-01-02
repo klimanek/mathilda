@@ -8,19 +8,10 @@
  *
  *     x_1^2 + x_2^2 + ... + x_k^2 == y^2      (k >= 3 summands, so n >= 4 vars)
  *
- * over an unbounded domain.  The homogeneous quadric  Sum x_i^2 = y^2  is a cone
- * with the rational point (1,0,...,0,1), so it is rational (genus 0) and admits a
- * complete parametric solution.  With parameters C[1..k]:
+ * over an unbounded domain.
  *
- *     x_i -> 2 C[i] C[k]                       (i = 1 .. k-1)
- *     x_k -> C[1]^2 + ... + C[k-1]^2 - C[k]^2
- *     y   -> C[1]^2 + ... + C[k-1]^2 + C[k]^2
- *
- * Identity:  Sum_{i<k}(2 C[i] C[k])^2 + (T - C[k]^2)^2 = (T + C[k]^2)^2  with
- * T = Sum_{i<k} C[i]^2, since 4 C[k]^2 T + (T - C[k]^2)^2 = (T + C[k]^2)^2.  This
- * is the standard stereographic parametrisation (the k=2 case is the classic
- * (2mn, m^2-n^2, m^2+n^2) Pythagorean triple).  A single family is emitted,
- * matching Mathematica / sympy's representation of the general solution.
+ * k == 3: the quaternion families (py_three), complete.  k >= 4: the root with
+ * the condition that it is an integer (py_root).
  *
  * The k <= 2 cases are the binary / ternary quadratic and are handled by their
  * dedicated solvers (si_solve_pell_parametric, si_solve_ternary_quadratic and
@@ -45,7 +36,6 @@
 /* C[i]. */
 static Expr* py_Ck(int i) { return mk_fn1("C", mk_int(i)); }
 /* C[i]^2. */
-static Expr* py_Ck2(int i) { return mk_fn2("Power", py_Ck(i), mk_int(2)); }
 
 
 /* Detect the homogeneous  Sum_{i} x_i^2 == y^2  shape (after dividing content):
@@ -107,7 +97,65 @@ static bool py_detect(const MPoly* eq, int n, int* summ, int* k, int* hyp) {
 }
 
 
-/* General Pythagorean solver.  Returns the owned one-element family List, or NULL
+/* C[5] (sum of `sign` C[i] C[j]), the terms given as {sign, i, j}. */
+static Expr* py_form(const int (*t)[3], int nt) {
+    Expr* sum[4];
+    for (int i = 0; i < nt; i++)
+        sum[i] = expr_new_function(mk_sym("Times"),
+            (Expr*[]){ mk_int(t[i][0]), py_Ck(t[i][1]), py_Ck(t[i][2]) }, 3);
+    return mk_fn2("Times", py_Ck(5), expr_new_function(mk_sym("Plus"), sum, (size_t)nt));
+}
+
+/* Three squares: a primitive solution has exactly one odd summand, and with
+ * that one first it is  (m^2+n^2-p^2-q^2, 2(m q+n p), 2(n q-m p)),
+ * m^2+n^2+p^2+q^2  for integers m, n, p, q (the norm of a quaternion times a
+ * conjugate unit).  So the three positions of the odd summand, with a common
+ * factor C[5], give every integer solution. */
+static Expr* py_three(SICtx* c, const int* summ, int hyp) {
+    static const int odd[4][3] = { {1,1,1}, {1,2,2}, {-1,3,3}, {-1,4,4} };
+    static const int ev1[2][3] = { {2,1,4}, {2,2,3} };
+    static const int ev2[2][3] = { {2,2,4}, {-2,1,3} };
+    static const int nrm[4][3] = { {1,1,1}, {1,2,2}, {1,3,3}, {1,4,4} };
+    Expr* rows[3];
+    for (int o = 0; o < 3; o++) {
+        Expr* val[SI_MAX_VARS] = { NULL };
+        val[summ[o]] = py_form(odd, 4);
+        val[summ[(o + 1) % 3]] = py_form(ev1, 2);
+        val[summ[(o + 2) % 3]] = py_form(ev2, 2);
+        val[hyp] = py_form(nrm, 4);
+        Expr* rules[SI_MAX_VARS];
+        size_t nr = 0;
+        for (int v = 0; v < c->n; v++)
+            if (val[v]) rules[nr++] = mk_rule(expr_copy(c->var[v]), val[v]);
+        rows[o] = mk_list(rules, nr);
+    }
+    return eval_and_free(mk_list(rows, 3));
+}
+
+/* Four or more squares: no finite set of polynomial families is known to us, and
+ * one stereographic family misses solutions (1 + 1 + 1 + 1 == 4), so the answer
+ * is the root with the condition that it is an integer. */
+static Expr* py_root(SICtx* c, const int* summ, int k, int hyp) {
+    Expr* rows[2];
+    for (int i = 0; i < 2; i++) {
+        Expr* sq[SI_MAX_VARS];
+        Expr* in[SI_MAX_VARS];
+        for (int j = 0; j < k; j++) {
+            sq[j] = mk_fn2("Power", expr_copy(c->var[summ[j]]), mk_int(2));
+            in[j] = expr_copy(c->var[summ[j]]);
+        }
+        Expr* root = mk_fn1("Sqrt", expr_new_function(mk_sym("Plus"), sq, (size_t)k));
+        in[k] = expr_copy(root);
+        Expr* cond = mk_fn2("Element", expr_new_function(mk_sym("Alternatives"), in, (size_t)k + 1),
+                            mk_sym("Integers"));
+        Expr* rule = mk_rule(expr_copy(c->var[hyp]),
+            mk_fn2("ConditionalExpression", mk_fn2("Times", mk_int(i ? 1 : -1), root), cond));
+        rows[i] = mk_list(&rule, 1);
+    }
+    return eval_and_free(mk_list(rows, 2));
+}
+
+/* General Pythagorean solver.  Returns the owned solution List, or NULL
  * to decline (not this shape, bounded / constrained, or k < 3). */
 Expr* si_solve_general_pythagorean(SICtx* c) {
     if (c->neq != 1 || c->n < 4) return NULL;
@@ -120,29 +168,5 @@ Expr* si_solve_general_pythagorean(SICtx* c) {
     int summ[SI_MAX_VARS], k = 0, hyp = -1;
     if (!py_detect(c->eq[0], c->n, summ, &k, &hyp)) return NULL;
 
-    /* T = C[1]^2 + ... + C[k-1]^2. */
-    Expr* tterms[SI_MAX_VARS]; int nt = 0;
-    for (int i = 1; i <= k - 1; i++) tterms[nt++] = py_Ck2(i);
-    Expr* T = (nt == 1) ? tterms[0] : expr_new_function(mk_sym("Plus"), tterms, nt);
-
-    /* Rules, placed by variable index for an ascending canonical tuple. */
-    Expr* rules[SI_MAX_VARS];
-    for (int i = 0; i < c->n; i++) rules[i] = NULL;
-
-    /* Summands 1..k-1 -> 2 C[i] C[k];  summand k -> T - C[k]^2. */
-    for (int i = 1; i <= k - 1; i++) {
-        Expr* val = expr_new_function(mk_sym("Times"),
-            (Expr*[]){ mk_int(2), py_Ck(i), py_Ck(k) }, 3);
-        rules[summ[i - 1]] = mk_rule(expr_copy(c->var[summ[i - 1]]), val);
-    }
-    rules[summ[k - 1]] = mk_rule(expr_copy(c->var[summ[k - 1]]),
-        mk_fn2("Plus", expr_copy(T), mk_fn2("Times", mk_int(-1), py_Ck2(k))));
-
-    /* Hypotenuse -> T + C[k]^2. */
-    rules[hyp] = mk_rule(expr_copy(c->var[hyp]), mk_fn2("Plus", T, py_Ck2(k)));
-
-    Expr* rlist[SI_MAX_VARS]; int nr = 0;
-    for (int i = 0; i < c->n; i++) if (rules[i]) rlist[nr++] = rules[i];
-    Expr* tuple = mk_list(rlist, (size_t)nr);
-    return eval_and_free(mk_list((Expr*[]){ tuple }, 1));
+    return k == 3 ? py_three(c, summ, hyp) : py_root(c, summ, k, hyp);
 }

@@ -552,40 +552,49 @@ Attempts to solve an equation or system of equations for one or more variables.
     solved and unwound through the `Exp` peel (`Log[Root[…]]` output).
     Symbolic-coefficient **mixed** Sinh/Cosh (`Sinh[a x+b y]+Cosh[c x+d y]==0`)
     has no generator and declines (documented non-goal).
-- **Modular solving.** `Solve[poly == 0, x, Modulus -> p]` solves a
-  single-variable polynomial equation over the finite ring `Z/pZ` by residue
-  enumeration (`src/solvemod.c`), returning `{{x -> r}, ...}` with `r`
-  ascending in `[0, p)`: `Solve[x^2 == 2, x, Modulus -> 7]` -> `{{x -> 3},
-  {x -> 4}}`, `Solve[3 x == 1, x, Modulus -> 7]` -> `{{x -> 5}}`.  Supported
-  for `2 <= p <= 100000` (prime or composite).  A rational coefficient is read
-  through its modular inverse: the residual vanishes mod p where its numerator
-  does when the common denominator is a unit mod p (`Solve[x == 1/2, x,
-  Modulus -> 5]` is `{{x -> 3}}`; it was `{}`, because `Mod` of a Rational is not
-  a residue), and a denominator that is not a unit (`1/5` mod 5) leaves Solve
-  unevaluated.  Non-polynomial equations and out-of-range moduli leave
-  `Solve` unevaluated -- the option is never silently ignored.
+- **Modular solving.** `Solve[eqn, x, Modulus -> n]` solves an equation between
+  rational functions of `x` over `Z/nZ`, for every integer `n >= 2`, returning
+  `{{x -> r}, ...}` with `r` ascending in `[0, n)`: `Solve[x^2 == 2, x, Modulus -> 7]`
+  -> `{{x -> 3}, {x -> 4}}`, `Solve[6 x == 3, x, Modulus -> 9]` ->
+  `{{x -> 2}, {x -> 5}, {x -> 8}}`.  Up to 4096 the residues are tried; a larger `n`
+  is factored and the roots come from factorisation modulo each prime, Hensel
+  lifting and the Chinese remainder theorem (`src/solve/solvemod_roots.c`):
+  `Solve[x^2 == 2, x, Modulus -> 2^61 - 1]` is
+  `{{x -> 2147483648}, {x -> 2305843007066210303}}`.  (A build without FLINT solves
+  linear equations for every `n` and others up to 10^6.)  `num/den == 0` holds where
+  `num` vanishes and `den` is a unit mod n: `Solve[1/x == 3, x, Modulus -> 7]` is
+  `{{x -> 5}}`, `Solve[x == 1/2, x, Modulus -> 5]` is `{{x -> 3}}`.  Left unevaluated:
+  a constant denominator that is no unit (`x/2 == 3` mod 4), an equation with a
+  parameter (`a x == 1`; see Reduce), non-polynomial equations, and more than
+  200000 solutions.
 - **Modular inequations.** An inequation (or several equations in one
   variable) beside the equations under `Modulus -> p`: every solution is a
   tuple of residues, so `u != v` is decided exactly by `Mod`.  The equations are
-  solved alone (one variable: every residue is tested against every atom; no
-  equation: every residue tuple, up to 200000) and the solutions where an
+  solved alone (one variable: the first equation, the others tested at its
+  roots; no equation: every residue tuple, up to 200000) and the solutions where an
   inequation fails are dropped.  `Solve[{x^2 == 1, x != 1}, x, Modulus -> 5]`
   is `{{x -> 4}}`, `Solve[x != 1, x, Modulus -> 5]` lists `0, 2, 3, 4`,
   `Solve[{x^2 + y^2 == 1, x != 0, y != 0}, {x, y}, Modulus -> 7]` the four
   points; Reduce reformats the same answer (`x == 4`).  These stayed
   unevaluated.
-- **Modular systems.** `Solve[{system}, {vars}, Modulus -> p]` with **prime** `p`
-  solves a polynomial system over the finite field `GF(p)`: a finite-field
-  Gröbner basis (`src/poly/gbmod.c`) is computed and its lex triangular form is
-  walked with per-variable residue enumeration.  `Solve[{x^2 + y^2 == 1, x == y},
-  {x, y}, Modulus -> 7]` -> `{{x -> 2, y -> 2}, {x -> 5, y -> 5}}`; an
-  inconsistent system (unit ideal) -> `{}`; an under-determined system
-  enumerates the free variables over `GF(p)` (`Solve[{x + y == 1}, {x, y},
-  Modulus -> 3]` -> the three points).  A **composite** modulus is not a field,
-  so systems with composite `p` are refused (unevaluated); a coefficient whose
-  denominator is divisible by `p` (no image in `GF(p)`) is likewise refused.
-- Inequalities, and transcendental systems that elimination cannot reduce
-  (see above), are reserved for future work and leave `Solve[...]` unevaluated.  When the
+- **Modular systems.** `Solve[{system}, {vars}, Modulus -> n]`, `n < 2^31`.  Modulo
+  a prime `p` a Gröbner basis over `GF(p)` (`src/poly/gbmod.c`) is computed and its
+  lex triangular form walked, root by root; a solution mod `p^j` is extended to
+  `p^(j+1)` by trying its lifts, and a composite `n` is put together from its prime
+  powers by the Chinese remainder theorem.  `Solve[{x^2 + y^2 == 1, x == y}, {x, y},
+  Modulus -> 7]` -> `{{x -> 2, y -> 2}, {x -> 5, y -> 5}}`;
+  `Solve[2 x + 4 y == 2 && 3 x + y == 5, {x, y}, Modulus -> 6]` ->
+  `{{x -> 0, y -> 5}, {x -> 3, y -> 2}}`; an inconsistent system -> `{}`; an
+  under-determined one enumerates the free variables (`Solve[{x + y == 1}, {x, y},
+  Modulus -> 3]` -> the three points).  A coefficient whose denominator is no unit
+  mod n leaves it unevaluated.
+- **Inequalities alone.** The solution set comes from `Reduce` (over the Reals
+  without a domain).  Its isolated points are rows of rules and a region is the row
+  `{}` with `Solve::fulldim`, as for inequations: `Solve[x^2 <= 0, x]` is
+  `{{x -> 0}}`, `Solve[x^2 < 4, x]` is `{{}}`, `Solve[x^2 < -1, x]` is `{}`,
+  `Solve[x^2 < 10, x, Integers]` the seven integers.  Infinitely many integers give
+  `Solve::nsmet`, unevaluated.
+- Transcendental systems that elimination cannot reduce (see above) are reserved for future work and leave `Solve[...]` unevaluated.  When the
   inverse-function specialist's outermost peel succeeds but the inner
   equation is unsolvable and the peel was over `var` itself, Solve returns
   `{{var -> InverseFunction[head][rhs]}}` under `Solve::ifun`.
@@ -1115,22 +1124,27 @@ Attempts to solve an equation or system of equations for one or more variables.
   point is transformed back — the family is built directly in the original
   coordinates, so it never inherits the diagonalisation's denominators). The
   family, `G(V)·P0 − 2(P0^T M V)V` over `V = C[1] e_i + C[2] e_j` with scale
-  `C[3]`, plus the tangent line `C[1]·P0`, is the **complete projective**
-  solution — every branch is a solution and every integer solution is a rational
-  multiple of a family point, exactly the representation the reference / sympy
-  return. So `Solve[4 x^2 - 5 y^2 + z^2 == 0, {x,y,z}, Integers]`,
+  `C[3]`, reaches every integer solution up to a **rational** factor: the
+  primitive solution in the direction `F(p, q)` is `F(p, q)/g`, `g` the gcd of the
+  three values. A prime `l` of `g` divides `det F`, and the `(p, q)` with `l | F`
+  form lattices over the common zeros of the forms mod `l`; `F` on each lattice,
+  its content divided out, is a further family. The closure is finite and gives
+  **every** integer solution with integer parameters; a family `F'` with
+  `F^-1 F'` integral repeats points of `F` and is left out.
+  `Solve[x^2 + x y + y^2 == 7 z^2, …]` has four families.
+  So `Solve[4 x^2 - 5 y^2 + z^2 == 0, {x,y,z}, Integers]`,
   `Solve[x^2 + 3 x y + 2 y^2 - z^2 == 0, …]` and the multi-representation
   `Solve[x^2 + y^2 == 65 z^2, …]` now solve. Degenerate (rank-deficient) forms,
   a witness beyond the Holzer box, and any linear/constant term decline.
 - **Extended ("general") Pythagorean** (`si_solve_general_pythagorean`,
   `src/solve/solveint_pythag.c`). A homogeneous sum of `k >= 3` squares equal to
   a square, `x_1^2 + ... + x_k^2 == y^2` (so `n >= 4` variables; the `k <= 2`
-  cases are the binary / ternary solvers). The cone has the rational point
-  `(1,0,...,0,1)`, giving the standard stereographic parametric family
-  (parameters `C[1..k]`): `x_i -> 2 C[i] C[k]` (`i < k`),
-  `x_k -> Σ_{i<k} C[i]^2 - C[k]^2`, `y -> Σ_{i<k} C[i]^2 + C[k]^2`. One family is
-  emitted, matching the reference / sympy. So `Solve[x^2 + y^2 + z^2 == w^2,
-  {x,y,z,w}, Integers]` and `Solve[x^2 + y^2 + z^2 + w^2 == v^2, …]` solve.
+  cases are the binary / ternary solvers). For three squares a primitive solution
+  has one odd summand, and with that one first it is `(m²+n²-p²-q², 2(mq+np),
+  2(nq-mp))` with root `m²+n²+p²+q²`; the three positions, times `C[5]`, are every
+  integer solution. For four or more the answer is the root with its condition,
+  `y -> ConditionalExpression[±Sqrt[x_1^2 + ...], (x_1 | ... | Sqrt[...]) ∈ Integers]`:
+  the stereographic family given before missed solutions such as `1+1+1+1 == 4`.
   Weighted summand coefficients decline (a documented follow-up).
 - **General binary quadratic — parabolic and hyperbolic families**
   (`si_solve_bqf_parametric`, `src/solve/solveint_bqf_parametric.c`). The two
@@ -1212,15 +1226,31 @@ Attempts to solve an equation or system of equations for one or more variables.
   `PossibleZeroQ` proves the residual non-zero; solutions that verify or are
   undecidable (`Root[]`, free parameters, `ConditionalExpression`) are kept.
   The default `Automatic` keeps per-specialist verification (e.g. radicals).
-- `Modulus -> 0`: With `Modulus -> p` (`2 <= p <= 100000`), solve a
-  single-variable polynomial over `Z/pZ` (see **Modular solving** above).
+- `Modulus -> 0`: With `Modulus -> n`, any integer `n >= 2`, solve over `Z/nZ`
+  (see **Modular solving** above).
 
 **Domains** (third positional argument): `Complexes` (default), `Reals`
 (discriminant / sign filtering), `Integers` (keep provably-concrete integer
-roots), and `Rationals` (keep provably-concrete `Integer`/`Rational` roots --
-`Solve[x^2 == 4, x, Rationals]` -> `{{x -> -2}, {x -> 2}}`,
-`Solve[x^2 == 2, x, Rationals]` -> `{}`).  `Algebraics`, `Booleans`, and
-`Primes` are not yet wired and leave `Solve` unevaluated.
+roots), `Rationals` and `Primes`.  `Algebraics` and `Booleans` leave `Solve`
+unevaluated.
+
+- **Rationals** (`src/solve/solve_restrict.c`).  One equation in one unknown keeps
+  its rational roots (`Solve[x^2 == 2, x, Rationals]` is `{}`).  With several
+  unknowns, parameters or side conditions the answer over the Reals is restricted: a
+  point with an irrational coordinate is dropped, and a row with a free unknown or a
+  parameter carries the condition.  `Solve[2 x + 3 y == 1, {x, y}, Rationals]` is
+  `{{y -> ConditionalExpression[(1 - 2 x)/3, x ∈ Rationals]}}` and
+  `Solve[a x == 1, x, Rationals]` is `{{x -> ConditionalExpression[1/a, a ∈
+  Rationals]}}` (both were `{}`).
+- **Primes.**  The integer answer with every unknown `>= 2`, restricted to the
+  (positive) primes, or the real one with the condition where the integer engine has
+  none: `Solve[x + y == 10, {x, y}, Primes]` is `{{x -> 3, y -> 7}, {x -> 5, y -> 5},
+  {x -> 7, y -> 3}}`; `Solve[x + y == z, {x, y, z}, Primes]` is
+  `{{z -> ConditionalExpression[x + y, (x | y | x + y) ∈ Primes]}}`.
+- **Integers, every sign.**  `Solve[1/x + 1/y == 1/4, {x, y}, Integers]` lists the
+  four solutions with a negative coordinate too, and leaves out the pole `(0, 0)`.
+  An inequation beside a parametric family becomes a condition on its parameters:
+  `Solve[x == 2 y && y != 0, {x, y}, Integers]` has `C[1] != 0`.
 
 ```mathematica
 In[1]:= Solve[2 x + 3 == 0, x]
@@ -1372,6 +1402,27 @@ the principal branch:
   the reference. A Solve "every value" answer (`{{}}`) is passed on only when
   the residual is identically zero, so `Reduce[Sqrt[z^2] == z, z]` is left
   unevaluated rather than `True`.
+
+**Poles and parameters (v0.7772; `src/solve/reduce_kernel.c`,
+`solve_canon_clear_poles`).** Clearing denominators forgets the poles that are zeros
+of the cleared numerator, so every denominator is kept as an inequation:
+`Reduce[(x^2 - 1)/(x - 1) == 2, x]` is `False` (it was `x == 1`),
+`Reduce[1/x == 1/y, {x, y}]` is `x == y && y != 0`, `Reduce[Sin[x]/x == 0, x]` has
+`C[1] != 0`, and `Reduce[a/x == b, x]` is
+`(b != 0 && x == a/b && a != 0) || (b == 0 && a == 0 && x != 0)`.  A non-polynomial
+equation with parameters is solved in three exact steps, each with every special
+value of the parameters: a product is the union of its factors; a polynomial in one
+function `K(x)` is reduced for `K` with its coefficient cases; and `h(u(x)) == v`
+with parameters in `u` is solved for `u`:
+
+- `Reduce[a Sin[x] == b, x]` has the cases `a != 0` and `a == 0 && b == 0`;
+- `Reduce[Sin[a x] == 0, x]` has the case `a == 0` (every `x`);
+- `Reduce[a^x == b, x]` is `C[1] ∈ Integers && a != 0 && b != 0 && a != 1 &&
+  x == (2 I Pi C[1] + Log[b])/Log[a]`, or `a == 1 && b == 1`, or
+  `a == 0 && b == 0 && Re[x] > 0`.
+
+An inverse function is not applied to a value it never takes:
+`Reduce[Tan[x] == I, x]` is `False`.
 
 **Audit wave 4.** When the engines decline: `lhs != rhs` in one variable over the complexes is the complement of the points of `lhs == rhs`; a product equal to 0 is the union of its factors' zero sets; over the reals a linear inequality with a parametric coefficient and a quadratic equation with parametric coefficients are split on the sign of the coefficient / discriminant; over the integers a bounded statement (bounds from the real projection, or from its inequality conjuncts) is enumerated (`Reduce[Mod[x, 3] == 1 && 0 < x < 10, x, Integers]`). Quantifiers inside And/Or/Not are eliminated first (`Reduce[ForAll[x, x^2 >= 0] && a > 0, a, Reals]` is `a > 0`). Cell samples are exact, so bounds past the machine integers and narrow cells (`0 < x < 10^-10`) are handled.
 
@@ -1873,6 +1924,11 @@ is moot from inside `Reduce`. Genuine `Solve` diagnostics (`Solve::svars`,
   && y == 1 - 2 C[1]`. A bounded univariate inequality that Solve declines is
   enumerated over the sign diagram (`Reduce[x^2 < 10 && x > 0, x, Integers] ->
   x == 1 || x == 2 || x == 3`).
+  Over the Rationals several unknowns, parameters and inequalities are reduced over
+  the Reals and restricted: `Reduce[2 x + 3 y == 1, {x, y}, Rationals]` is
+  `(x | y) ∈ Rationals && y == 1/3 - 2 x/3`. Over the **Primes** the integer answer is
+  restricted: `Reduce[10 < x < 20, x, Primes]` is `x == 11 || x == 13 || x == 17 ||
+  x == 19`, `Reduce[x > 1, x, Primes]` is `x ∈ Primes && x >= 2`.
 - **Elementary real functions over Reals** (general univariate sign diagram,
   Phase 9): a statement in one variable built from `Abs`, real radicals
   `u^(p/q)`, rational poles, `Log`, bounded-domain inverse-trig, and the isolated
@@ -1976,12 +2032,14 @@ machinery where the two overlap:
   `Reduce[x^3 + x + 1 == 0, x, Cubics -> True]` gives the three radical roots
   (likewise `Quartics` at degree 4). The multivariate-real (CAD) fibre isolation
   keeps `Root[]` regardless — radical fibres there are a scoped future refinement.
-- `Modulus -> p` (a nonzero integer) — solve the equations over `Z/pZ` by residue
-  enumeration (via `Solve`'s modular engine), overriding the domain:
+- `Modulus -> p` (an integer `>= 2`) — solve the equations over `Z/pZ`
+  (via `Solve`'s modular engine), overriding the domain. A parameter is a residue
+  too and is enumerated first: `Reduce[a x == 1, x, Modulus -> 5]` is
+  `(a == 1 && x == 1) || (a == 2 && x == 3) || (a == 3 && x == 2) || (a == 4 && x == 4)`.
   `Reduce[x^2 == 2, x, Modulus -> 7] -> x == 3 || x == 4`,
   `Reduce[x^2 == 2, x, Modulus -> 5] -> False`,
   `Reduce[3 x == 1, x, Modulus -> 7] -> x == 5`. `Modulus -> 0` (the default) is
-  ordinary characteristic 0; a symbolic or out-of-range modulus, or a non-modular
+  ordinary characteristic 0; a symbolic modulus, or a non-modular
   statement, declines (stays unevaluated).
 - `GeneratedParameters -> h` — use `h[k]` as the head of the free parameters
   introduced for parametric Integers / Rationals solutions (default `C`):

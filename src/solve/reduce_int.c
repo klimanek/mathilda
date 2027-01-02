@@ -10,6 +10,7 @@
 #include "reduce_univar.h"
 
 #include "eval.h"
+#include "solve_restrict.h"
 #include "sym_names.h"
 
 #include <stdlib.h>
@@ -89,6 +90,7 @@ static Expr* tuple_to_conj(const Expr* tuple, const Expr* dom, bool* all_values)
             const Expr* c = val->data.function.args[1];
             bool family = is_head(c, SYM_Element) && c->data.function.arg_count == 2
                 && is_head(c->data.function.args[0], SYM_C);
+            for (int j = 0; j < nextra && !family; j++) family = expr_eq(extra[j], c);
             if (!family) {
                 extra = realloc(extra, (size_t)(nextra + 1) * sizeof(Expr*));
                 extra[nextra++] = expr_copy((Expr*)c);
@@ -153,19 +155,26 @@ Expr* reduce_integers(const Expr* expr, const Expr* vars_expr, const RForm* F,
                       const ReduceOpts* opts) {
     const char* head = (opts && opts->param_head) ? opts->param_head : "C";
     /* Reuse the Solve integer/rational engine (which always emits the parameter
-     * head `C`), then rename C[k] -> head[k] to honor GeneratedParameters. */
-    Expr* call = expr_new_function(expr_new_symbol(SYM_Solve),
-        (Expr*[]){ expr_copy((Expr*)expr), expr_copy((Expr*)vars_expr),
-                   expr_copy((Expr*)dom) }, 3);
-    Expr* sols = eval_and_free(call);
-    Expr* out = reformat_solutions(sols, dom);
-    expr_free(sols);
-    if (out && strcmp(head, "C") != 0) {
-        Expr* renamed = rename_param_head(out, head);
-        expr_free(out);
-        out = renamed;
+     * head `C`), then rename C[k] -> head[k] to honor GeneratedParameters.
+     * Not for inequalities alone, which Solve hands to Reduce. */
+    bool equation = false;
+    for (int i = 0; i < F->n && !equation; i++)
+        for (int k = 0; k < F->c[i]->n && !equation; k++)
+            equation = F->c[i]->a[k].rel == R_EQ;
+    if (equation) {
+        Expr* call = expr_new_function(expr_new_symbol(SYM_Solve),
+            (Expr*[]){ expr_copy((Expr*)expr), expr_copy((Expr*)vars_expr),
+                       expr_copy((Expr*)dom) }, 3);
+        Expr* sols = eval_and_free(call);
+        Expr* out = reformat_solutions(sols, dom);
+        expr_free(sols);
+        if (out && strcmp(head, "C") != 0) {
+            Expr* renamed = rename_param_head(out, head);
+            expr_free(out);
+            out = renamed;
+        }
+        if (out) return out;
     }
-    if (out) return out;
 
     /* Solve declined (e.g. a pure bounded inequality).  Univariate integers get
      * the bounded-enumeration fallback. */
@@ -180,10 +189,29 @@ Expr* reduce_modular(const Expr* expr, const Expr* vars_expr,
     /* Solve[expr, vars, Modulus -> p].  Solve's modular pre-pass enumerates
      * residues (and declines for a symbolic / out-of-range modulus or a
      * non-modular statement, leaving the result unevaluated). */
+    /* A parameter is a residue too: a x == 1 mod 5 holds for (a, x) = (1, 1),
+     * (2, 3), (3, 2), (4, 4).  The parameters are enumerated first. */
+    bool list = is_head(vars_expr, SYM_List);
+    Expr* one[1] = { (Expr*)vars_expr };
+    Expr* const* vs = list ? vars_expr->data.function.args : one;
+    size_t nv = list ? vars_expr->data.function.arg_count : 1;
+    Expr* all = solve_statement_parameters(expr, vs, (int)nv);
+    size_t np = all->data.function.arg_count;
+    if (np > 0) {
+        Expr** a = malloc((np + nv) * sizeof(Expr*));
+        for (size_t i = 0; i < np; i++) a[i] = expr_copy(all->data.function.args[i]);
+        for (size_t i = 0; i < nv; i++) a[np + i] = expr_copy(vs[i]);
+        expr_free(all);
+        all = expr_new_function(expr_new_symbol(SYM_List), a, np + nv);
+        free(a);
+    } else {
+        expr_free(all);
+        all = expr_copy((Expr*)vars_expr);
+    }
     Expr* modrule = expr_new_function(expr_new_symbol(SYM_Rule),
         (Expr*[]){ expr_new_symbol(SYM_Modulus), expr_copy((Expr*)opts->modulus) }, 2);
     Expr* call = expr_new_function(expr_new_symbol(SYM_Solve),
-        (Expr*[]){ expr_copy((Expr*)expr), expr_copy((Expr*)vars_expr), modrule }, 3);
+        (Expr*[]){ expr_copy((Expr*)expr), all, modrule }, 3);
     Expr* sols = eval_and_free(call);
     /* Modular solutions carry no generated parameters, so `dom` is unused by
      * tuple_to_conj here; an empty list -> False, a non-List (Solve declined)
