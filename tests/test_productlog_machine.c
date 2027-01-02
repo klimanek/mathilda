@@ -212,6 +212,35 @@ static void test_plog_branch_k(void) {
     assert_eval_eq("Head[ProductLog[1, 0.5]]", "Complex", 0);
 }
 
+/* w E^w inverted exactly: W_0 on w >= -1, W_{-1} on w <= -1. */
+static void test_plog_exact_inverse(void) {
+    assert_eval_eq("ProductLog[-1/(2 Sqrt[E])]", "-1/2", 0);
+    assert_eval_eq("ProductLog[2 E^2]", "2", 0);
+    assert_eval_eq("ProductLog[-1, -2 E^-2]", "-2", 0);
+    assert_eval_eq("ProductLog[Sqrt[2] E^Sqrt[2]] === Sqrt[2]", "True", 0);
+    assert_eval_eq("ProductLog[(1 + Sqrt[2]) E^(1 + Sqrt[2])] === 1 + Sqrt[2]", "True", 0);
+    /* j Log[r] E^(j Log[r]) == (j r^j) Log[r] */
+    assert_eval_eq("ProductLog[2 Log[2]] === Log[2]", "True", 0);
+    assert_eval_eq("ProductLog[24 Log[2]] === 3 Log[2]", "True", 0);
+    assert_eval_eq("ProductLog[3/2 Log[3/2]] === Log[3/2]", "True", 0);
+    assert_eval_eq("ProductLog[-Log[2]/2] === -Log[2]", "True", 0);
+    assert_eval_eq("ProductLog[-1, -Log[2]/2] === -2 Log[2]", "True", 0);
+    assert_eval_eq("ProductLog[-1, -Log[2]/4] === -4 Log[2]", "True", 0);
+    assert_eval_eq("ProductLog[-1, -Log[3]/3] === -Log[3]", "True", 0);
+    /* The value belongs to the other branch, or there is none. */
+    assert_eval_eq("Head[ProductLog[-2 E^-2]]", "ProductLog", 0);
+    assert_eval_eq("Head[ProductLog[-1, -1/(2 Sqrt[E])]]", "ProductLog", 0);
+    assert_eval_eq("Head[ProductLog[-Log[3]/3]]", "ProductLog", 0);
+    assert_eval_eq("Head[ProductLog[7 Log[2]]]", "ProductLog", 0);
+    assert_eval_eq("Head[ProductLog[1, 2 E^2]]", "ProductLog", 0);
+    /* Not for a symbolic a: W_0(a E^a) == a fails at a == -2. */
+    assert_eval_eq("ProductLog[a E^a] === a", "False", 0);
+    /* Each exact value agrees with the numeric branch. */
+    assert_eval_eq("Max[Abs[N[{ProductLog[-1, -Log[2]/4] - ProductLog[-1, -Log[2.]/4], "
+                   "ProductLog[24 Log[2]] - ProductLog[24 Log[2.]], "
+                   "ProductLog[-1, -2 E^-2] - ProductLog[-1, -2. E^-2]}]]] < 10^-13", "True", 0);
+}
+
 int main() {
     symtab_init();
     core_init();
@@ -222,6 +251,7 @@ int main() {
     TEST(test_plog_surfaces_real);
     TEST(test_plog_surfaces_complex);
     TEST(test_plog_branch_k);
+    TEST(test_plog_exact_inverse);
     printf("All productlog_machine tests passed!\n");
     return 0;
 }

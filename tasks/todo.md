@@ -1,3 +1,13 @@
+# Solve / Reduce review (issue #362; user 2027-01-02)
+Matrix of 408 problems (802 Solve/Reduce calls) judged by an independent numeric checker; compared with Maxima, FriCAS, PARI and the reference kernel.
+- [x] Baseline v0.7770: ok 533, declined 182, incomplete 53, wrong 13, echo 13
+- [x] #362: Lambert branches 0 and -1, exact w E^w, Reduce complete-or-declines (v0.7771)
+- [ ] Reduce soundness: poles kept, parameter degeneracies of transcendental equations, Tan[x] == I
+- [ ] Domains: Rationals gives {} for a circle / a line; 1/x + 1/y == 1/4 over Integers misses negatives; a x == 1 with Modulus
+- [ ] Modulus: large primes, composite and mixed systems
+- [ ] Primes domain
+- [ ] Generalised Lambert (x Log[x], x^x, x^2 == 2^x, x^2 E^x)
+
 # Struve / Anger-Weber / Kelvin / MeijerG fix campaign (user 2027-01-01; review scratchpad/struve_meijer_review/REPORT.md; brief scratchpad/sfcamp/BRIEF.md)
 - [x] D array map: per-element decline fallback (v0.7716-17)
 - [x] E Bessel J/Y real kernel, complex K recurrence, Hankel (v0.7718-20)

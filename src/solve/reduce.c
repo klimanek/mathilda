@@ -251,6 +251,15 @@ static bool reduce_has_log(const Expr* e, const Expr* var) {
     return false;
 }
 
+/* PolynomialQ[e, var]. */
+static bool reduce_is_polynomial_in(const Expr* e, const Expr* var) {
+    Expr* q = eval_and_free(expr_new_function(expr_new_symbol(SYM_PolynomialQ),
+        (Expr*[]){ expr_copy((Expr*)e), expr_copy((Expr*)var) }, 2));
+    bool yes = q->type == EXPR_SYMBOL && q->data.symbol.name == SYM_True;
+    expr_free(q);
+    return yes;
+}
+
 /* True iff `resid` is a pure exponential equation over `var` (an exponential
  * b^g(var) but NO Log over var).  The Reals sign-diagram mishandles these
  * (Reduce[Exp[y]==3,y,Reals] wrongly returns False), so they are pre-empted to
@@ -258,33 +267,6 @@ static bool reduce_has_log(const Expr* e, const Expr* var) {
  * real identities such as Log[x^2]==2 Log[-x] -> x < 0. */
 static bool reduce_is_pure_exp_resid(const Expr* resid, const Expr* var) {
     return reduce_is_transcendental_resid(resid, var) && !reduce_has_log(resid, var);
-}
-
-/* True iff `e` applies a principal-branch inverse to `var`: Log, a radical
- * g^(p/q), an inverse trig or hyperbolic function, or ProductLog.  Such a
- * residual is never a polynomial in var, and its complete solution set over
- * the Complexes is Solve's: each inverse is single-valued, and Solve keeps a
- * candidate only when the right side lies in the inverse's range (the strip
- * -Pi < Im <= Pi for Log, Re > 0 or the boundary for Sqrt, ...). */
-static bool reduce_has_inverse_head(const Expr* e, const Expr* var) {
-    if (!e || e->type != EXPR_FUNCTION) return false;
-    const Expr* h = e->data.function.head;
-    size_t n = e->data.function.arg_count;
-    if (h && h->type == EXPR_SYMBOL && n >= 1 && reduce_contains_var(e, var)) {
-        const char* hn = h->data.symbol.name;
-        if (((hn == SYM_Log || hn == SYM_ProductLog) && n <= 2)
-            || (n == 1 && (hn == SYM_ArcSin || hn == SYM_ArcCos || hn == SYM_ArcTan
-            || hn == SYM_ArcCot || hn == SYM_ArcSec || hn == SYM_ArcCsc
-            || hn == SYM_ArcSinh || hn == SYM_ArcCosh || hn == SYM_ArcTanh
-            || hn == SYM_ArcCoth || hn == SYM_ArcSech || hn == SYM_ArcCsch)))
-            return true;
-        if (hn == SYM_Power && n == 2 && is_head(e->data.function.args[1], SYM_Rational)
-            && reduce_contains_var(e->data.function.args[0], var))
-            return true;
-    }
-    for (size_t i = 0; i < n; i++)
-        if (reduce_has_inverse_head(e->data.function.args[i], var)) return true;
-    return false;
 }
 
 /* True iff `e` holds an explicit non-real number: the symbol I or a Complex[...]. */
@@ -2354,7 +2336,7 @@ static Expr* reduce_impl(Expr* res) {
      * solutions may be non-real (Log[x] == I Pi at x = -1, Sqrt[x] == I at
      * x = -1), which the real sign diagram cannot see -- it answered False.
      * That equation stays on the Complexes path and is inverted on the
-     * principal branches by Solve (reduce_has_inverse_head below). */
+     * principal branches by Solve (reduce_eq_transcendental). */
     /* The same holds for inequations and for any And / Or of equations and
      * inequations with no ordering inequality: Sqrt[a] != 0 holds at a = -1,
      * so it is a != 0, not the a > 0 the sign diagram gives.  Such a statement
@@ -2458,24 +2440,17 @@ static Expr* reduce_impl(Expr* res) {
                     if (f->c[i]->a[k].rel != R_EQ) { all_eq = false; break; }
             if (nv == 1 && f->n == 1 && f->c[0]->n == 1 && all_eq) {
                 const Expr* apoly = f->c[0]->a[0].poly;
-                /* A single transcendental equation (Log/Exp/inverse-trig over
-                 * the variable) is degree 0 as a polynomial in var, so the
-                 * polynomial engine below would only echo `poly == 0`.  Route
-                 * it back through Solve -- which combines multi-log residuals
-                 * and inverts Exp kernels -- and render the rule-list as a
-                 * logical formula.  Falls through when Solve declines. */
-                bool inverse = reduce_has_inverse_head(apoly, vlist[0]);
-                if (inverse
-                    || reduce_is_transcendental_resid(apoly, vlist[0])
-                    || reduce_is_trig_resid(apoly, vlist[0])
-                    || reduce_is_circular_trig_resid(apoly, vlist[0])) {
+                /* An equation that is not a polynomial in var (a Log, Exp, trig,
+                 * hyperbolic, radical or other kernel over it) is inverted by
+                 * Solve over the Complexes, whose families are rendered as a
+                 * logical formula.  When Solve has no complete answer
+                 * (Sqrt[z^2] == z, whose solution set is a half-plane;
+                 * 2^x + 3^x == 5) the statement is left unevaluated, never
+                 * handed to the polynomial engine: that one would read E^x in
+                 * x E^x - 1 as a coefficient free of x. */
+                if (!reduce_is_polynomial_in(apoly, vlist[0])) {
                     out = reduce_eq_transcendental(apoly, vlist[0], dom, &opts);
-                }
-                /* A principal-branch inverse is not a polynomial: when Solve
-                 * cannot invert it (Sqrt[z^2] == z, whose solution set is a
-                 * half-plane) the statement is left unevaluated, never handed
-                 * to the polynomial engine. */
-                if (!out && !inverse) {
+                } else {
                     /* Phase 1: single univariate polynomial equation. */
                     bool ok2 = true;
                     RForm* sol = reduce_eq_univariate(apoly, vlist[0],
@@ -2601,7 +2576,7 @@ static Expr* reduce_impl(Expr* res) {
                                    (Expr*[]){ expr_new_integer(-1),
                                        expr_copy(orig_eq->data.function.args[1]) },
                                    2) }, 2));
-                if (reduce_is_transcendental_resid(resid, vlist[0])) {
+                if (!reduce_is_polynomial_in(resid, vlist[0])) {
                     const Expr* solve_dom =
                         (dom && dom->type == EXPR_SYMBOL
                          && dom->data.symbol.name == SYM_Reals) ? dom : NULL;

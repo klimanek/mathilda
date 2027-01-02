@@ -12,6 +12,7 @@
 #include "eval.h"
 #include "message.h"     /* mth_msg_suppress_push/pop */
 #include "reduce_logsum.h"
+#include "solve.h"        /* solve_ifun_incomplete_count */
 #include "sym_names.h"
 #include "zero_test.h"
 
@@ -1159,16 +1160,17 @@ Expr* reduce_eq_transcendental(const Expr* poly, const Expr* var,
         if (r) return r;
     }
     /* Re-enter Solve[poly == 0, var (, dom)]; base args are adopted by the
-     * Solve call.  An explicit `dom` (Reals/Complexes) is forwarded so the
-     * inverse-function solver produces domain-appropriate solutions and
-     * conditions; a NULL dom leaves Solve at its Complexes default. */
+     * Solve call.  The domain is always explicit: without one Solve may answer
+     * with the principal or the real branches of an inverse function (x E^x == 1
+     * has W_0 alone), while Solve[..., Complexes] lists every branch. */
     Expr* eqn = expr_new_function(expr_new_symbol(SYM_Equal),
         (Expr*[]){ expr_copy((Expr*)poly), expr_new_integer(0) }, 2);
     Expr* base[3];
     int nb = 0;
     base[nb++] = eqn;
     base[nb++] = expr_copy((Expr*)var);
-    if (dom) base[nb++] = expr_copy((Expr*)dom);
+    base[nb++] = dom ? expr_copy((Expr*)dom) : expr_new_symbol(SYM_Complexes);
+    unsigned long partial0 = solve_ifun_incomplete_count();
     /* Solve::nongen ("some solutions may not be valid for some parameter
      * values") is Solve's caveat for an unverified parametric root; Reduce
      * does not pass such a root on unconditionally (the residual check
@@ -1181,6 +1183,11 @@ Expr* reduce_eq_transcendental(const Expr* poly, const Expr* var,
 
     /* Solve declined (unevaluated / non-list): let the caller fall back. */
     if (!is_head(sols, SYM_List)) { expr_free(sols); return NULL; }
+
+    /* Solve took a principal value somewhere (where a top-level Solve says
+     * Solve::ifun), so its list may miss solutions.  Reduce's answer is a
+     * complete description: a partial one is no answer. */
+    if (solve_ifun_incomplete_count() != partial0) { expr_free(sols); return NULL; }
 
     /* Over Reals, keep only the real members of each periodic family. */
     bool reals = dom && dom->type == EXPR_SYMBOL && dom->data.symbol.name == SYM_Reals;
@@ -1225,9 +1232,20 @@ Expr* reduce_eq_transcendental(const Expr* poly, const Expr* var,
         } else {
             term = expr_new_function(expr_new_symbol(SYM_Equal),
                 (Expr*[]){ expr_copy((Expr*)var), expr_copy(val) }, 2);
-            /* Over the Reals the parameters are real and the Reals
-             * collapse above has already judged each root. */
-            Expr* chk = reals ? NULL : parametric_root_condition(poly, var, val, opts);
+            Expr* chk = parametric_root_condition(poly, var, val, opts);
+            if (chk && reals) {
+                /* Real parameters: 0 == -a + Sqrt[a^2] is a >= 0.  A condition
+                 * that Reduce cannot solve for them leaves the whole equation
+                 * unevaluated. */
+                Expr* solved = reduce_in_params(chk);
+                expr_free(chk);
+                chk = solved;
+                if (is_head(chk, SYM_Reduce)) {
+                    expr_free(chk); expr_free(term);
+                    ok = false;
+                    break;
+                }
+            }
             if (chk) term = expr_new_function(expr_new_symbol(SYM_And),
                                               (Expr*[]){ chk, term }, 2);
         }

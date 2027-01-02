@@ -3788,7 +3788,14 @@ through a single complex-MPFR Halley core built on the shared `ncpx` toolkit
 - **Exact values.** `ProductLog[0] = 0`, `ProductLog[E] = 1`,
   `ProductLog[-1/E] = -1`, `ProductLog[-Pi/2] = I Pi/2`,
   `ProductLog[Infinity] = ProductLog[ComplexInfinity] = Infinity`, and
-  `ProductLog[k, 0] = -Infinity` for `k ≠ 0`. Other exact arguments (e.g.
+  `ProductLog[k, 0] = -Infinity` for `k ≠ 0`. An argument of the form `w E^w`
+  with a recognisable real `w` gives `w`: on the principal branch for `w >= -1`,
+  on branch -1 for `w <= -1`. Two spellings are recognised, `w E^w` itself
+  (`ProductLog[-1/(2 Sqrt[E])] = -1/2`, `ProductLog[-1, -2/E^2] = -2`) and a
+  rational multiple of a logarithm, `(j r^j) Log[r]` with `w = j Log[r]`
+  (`ProductLog[2 Log[2]] = Log[2]`, `ProductLog[-1, -Log[2]/4] = -4 Log[2]`).
+  A symbolic `ProductLog[a E^a]` stays: it is `a` only for `a >= -1`
+  (real `a`). Other exact arguments (e.g.
   `ProductLog[1/3]`) stay unevaluated and numericalize only under `N`.
 - **Numerics.** With an inexact argument, machine- and arbitrary-precision
   (MPFR) real and complex inputs evaluate numerically on any branch. The core

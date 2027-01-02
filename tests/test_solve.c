@@ -1785,6 +1785,39 @@ static void test_poly_in_kernel(void) {
              "List[List[Rule[x, Times[-1, ProductLog[1]]]]]");
 }
 
+/* Issue #362: a Lambert argument strictly between -1/E and 0 has two real
+ * branches, so a line meeting an exponential twice gives both intersections
+ * without a domain too.  Values checked by substitution (k = 0, -1). */
+static void test_lambert_two_real_branches(void) {
+    run_test("Quiet[Solve[E^x == 3 x, x]]",
+             "List[List[Rule[x, Times[-1, ProductLog[Rational[-1, 3]]]]], "
+             "List[Rule[x, Times[-1, ProductLog[-1, Rational[-1, 3]]]]]]");
+    run_test("Quiet[Solve[x E^x == -1/4, x]]",
+             "List[List[Rule[x, ProductLog[Rational[-1, 4]]]], "
+             "List[Rule[x, ProductLog[-1, Rational[-1, 4]]]]]");
+    /* W_0(-1/2 E^(-1/2)) is exactly -1/2, so the first root is exactly 0. */
+    run_test("Quiet[Solve[2 x + 1 == E^x, x]]",
+             "List[List[Rule[x, 0]], List[Rule[x, Plus[Rational[-1, 2], "
+             "Times[-1, ProductLog[-1, Times[Rational[-1, 2], Power[E, Rational[-1, 2]]]]]]]]]");
+    run_same("Quiet[Solve[2 x + 1 == E^x, x]]", "Solve[2 x + 1 == E^x, x, Reals]");
+    /* 2^4 == 4*4: the branch -1 root is the exact 4. */
+    run_test("Last[Quiet[Solve[2^x == 4 x, x]]]", "List[Rule[x, 4]]");
+    /* The branch point, below it, non-real and symbolic arguments: one row. */
+    run_test("Quiet[Solve[x E^x == -1/E, x]]", "List[List[Rule[x, -1]]]");
+    run_test("Quiet[Solve[x E^x == -1, x]]", "List[List[Rule[x, ProductLog[-1]]]]");
+    run_test("Quiet[Solve[x E^x == a, x]]", "List[List[Rule[x, ProductLog[a]]]]");
+    /* The non-real branches are still missing, and Solve says so; over the
+     * Reals nothing is missing. */
+    run_test("Check[Solve[E^x == 3 x, x], \"msg\"]", "\"msg\"");
+    run_test("Length[Check[Solve[E^x == 3 x, x, Reals], \"msg\"]]", "2");
+    /* A parametric argument over the Reals: each branch on its own range. */
+    run_test("Check[Solve[x E^x == a, x, Reals], \"msg\"]",
+             "List[List[Rule[x, ConditionalExpression[ProductLog[a], "
+             "GreaterEqual[a, Times[-1, Power[E, -1]]]]]], "
+             "List[Rule[x, ConditionalExpression[ProductLog[-1, a], "
+             "Inequality[Times[-1, Power[E, -1]], LessEqual, a, Less, 0]]]]]");
+}
+
 /* Domains still outside the recognised set (Algebraics, Booleans,
  * Primes) leave the call unevaluated -- the router declines to
  * dispatch.  This guards against accidentally widening the set. */
@@ -2312,6 +2345,7 @@ int main(void) {
     TEST(test_modulus_domain);
     TEST(test_verify_solutions);
     TEST(test_poly_in_kernel);
+    TEST(test_lambert_two_real_branches);
     TEST(test_unsupported_domains_unevaluated);
 
     /* Linear-system specialist tests. */

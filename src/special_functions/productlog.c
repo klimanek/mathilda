@@ -10,6 +10,9 @@
  *                              ProductLog[-1/E] = -1, ProductLog[-Pi/2] = I Pi/2,
  *                              ProductLog[+-Infinity/ComplexInfinity] = Infinity,
  *                              ProductLog[k, 0] = -Infinity  (k != 0)
+ *   exact w E^w, w real    ->  w, on branch 0 for w >= -1 and on branch -1 for
+ *                              w <= -1: ProductLog[-1/(2 Sqrt[E])] = -1/2,
+ *                              ProductLog[-1, -Log[2]/4] = -4 Log[2]
  *   numeric (real/complex)  ->  unified complex-MPFR Halley core; the result is
  *                              a Real / MPFR leaf when it is real-valued for the
  *                              chosen branch, otherwise Complex[..]
@@ -461,6 +464,159 @@ static Expr* pl_eval_numeric(long k, mpz_srcptr kbig, const Expr* z_arg, mpfr_pr
 #endif /* USE_MPFR */
 
 /* ------------------------------------------------------------------ */
+/* Exact inversion of w E^w                                           */
+/*                                                                    */
+/* w -> w E^w is strictly increasing on [-1, Infinity) and strictly    */
+/* decreasing on (-Infinity, -1], and those half-lines are the real    */
+/* ranges of W_0 and W_{-1}.  So for a real w                          */
+/*     W_0(w E^w) == w  iff w >= -1,   W_{-1}(w E^w) == w  iff w <= -1. */
+/* Two spellings of w E^w are recognised:                              */
+/*   - w E^w itself, E^w a factor whose cofactor is w;                 */
+/*   - w = j Log[r], j a nonzero integer: w E^w = (j r^j) Log[r], so a   */
+/*     rational multiple m of Log[r] inverts when j r^j == m.  Any base */
+/*     is first written as a power of a primitive rational r > 1, which */
+/*     makes j an integer whenever it is rational.                     */
+/* ------------------------------------------------------------------ */
+
+static bool pl_rel_true(const char* rel, const Expr* a, Expr* b /* consumed */) {
+    Expr* t = eval_and_free(expr_new_function(expr_new_symbol(rel),
+                  (Expr*[]){ expr_copy((Expr*)a), b }, 2));
+    bool yes = pl_is_symbol(t, "True");
+    expr_free(t);
+    return yes;
+}
+
+/* The exact real number w lies on the real range of branch k (0 or -1). */
+static bool pl_on_real_range(long k, const Expr* w) {
+    Expr* nw = eval_and_free(expr_new_function(expr_new_symbol(SYM_N),
+                   (Expr*[]){ expr_copy((Expr*)w) }, 1));
+    bool real = nw->type == EXPR_REAL && isfinite(nw->data.real);
+    expr_free(nw);
+    return real && pl_rel_true(k == 0 ? SYM_GreaterEqual : SYM_LessEqual, w,
+                               expr_new_integer(-1));
+}
+
+/* r = s^e with e maximal (r > 0, r != 1); r is replaced by s, e returned. */
+static unsigned long pl_primitive_base(mpq_t r) {
+    size_t bn = mpz_sizeinbase(mpq_numref(r), 2), bd = mpz_sizeinbase(mpq_denref(r), 2);
+    unsigned long emax = (unsigned long)(bn > bd ? bn : bd);
+    mpz_t a, b;
+    mpz_init(a); mpz_init(b);
+    unsigned long e = 1;
+    for (unsigned long t = emax; t >= 2; t--)
+        if (mpz_root(a, mpq_numref(r), t) && mpz_root(b, mpq_denref(r), t)) {
+            mpz_set(mpq_numref(r), a);
+            mpz_set(mpq_denref(r), b);
+            e = t;
+            break;
+        }
+    mpz_clear(a); mpz_clear(b);
+    return e;
+}
+
+/* The integer j on branch k's side with j r^j == m (r > 1), or 0.  For j > 0
+ * the left side increases without bound; for j = -i, i r^-i rises until
+ * i == 1/Log[r] and then falls to 0, so the scan stops once it has passed |m|
+ * on the falling side. */
+static long pl_log_multiplier(long k, const mpq_t m, const mpq_t r) {
+    mpq_t p, t, am;
+    mpq_init(p); mpq_init(t); mpq_init(am);
+    mpq_abs(am, m);
+    bool neg = mpq_sgn(m) < 0;
+    double lr = log(mpq_get_d(r));
+    long found = 0;
+    mpq_set_ui(p, 1, 1);
+    /* 64 KBit caps the operands of a pathological base; the loop itself ends
+     * after O(log |m| / log r) steps. */
+    for (long j = 1; mpz_sizeinbase(mpq_numref(p), 2) < 65536; j++) {
+        if (neg) mpq_div(p, p, r); else mpq_mul(p, p, r);
+        mpq_set_si(t, j, 1);
+        mpq_mul(t, t, p);
+        int c = mpq_cmp(t, am);
+        if (c == 0) {
+            long cand = neg ? -j : j;
+            bool on = k == 0 ? (!neg || (double)j * lr < 1.0) : (neg && (double)j * lr > 1.0);
+            if (on) { found = cand; break; }
+        }
+        if (neg ? (c < 0 && (double)j * lr > 1.0) : c > 0) break;
+    }
+    mpq_clear(p); mpq_clear(t); mpq_clear(am);
+    return found;
+}
+
+static bool pl_rational(const Expr* e, mpq_t q) {
+    if (expr_is_integer_like(e)) {
+        expr_to_mpz(e, mpq_numref(q));
+        mpz_set_ui(mpq_denref(q), 1);
+        return true;
+    }
+    if (e->type == EXPR_FUNCTION && pl_is_symbol(e->data.function.head, "Rational")
+        && e->data.function.arg_count == 2
+        && expr_is_integer_like(e->data.function.args[0])
+        && expr_is_integer_like(e->data.function.args[1])) {
+        expr_to_mpz(e->data.function.args[0], mpq_numref(q));
+        expr_to_mpz(e->data.function.args[1], mpq_denref(q));
+        mpq_canonicalize(q);
+        return true;
+    }
+    return false;
+}
+
+static Expr* pl_exact_inverse(long k, const Expr* z) {
+    bool times = pl_is_symbol(z->data.function.head, "Times");
+    size_t n = times ? z->data.function.arg_count : 1;
+    for (size_t i = 0; i < n; i++) {
+        const Expr* f = times ? z->data.function.args[i] : z;
+        if (f->type != EXPR_FUNCTION || f->data.function.head->type != EXPR_SYMBOL) continue;
+        const char* h = f->data.function.head->data.symbol.name;
+        bool is_exp = h == SYM_Power && f->data.function.arg_count == 2
+                   && pl_is_symbol(f->data.function.args[0], "E");
+        bool is_log = h == SYM_Log && f->data.function.arg_count == 1;
+        if (!is_exp && !is_log) continue;
+        /* The cofactor of f. */
+        Expr** rest = malloc(sizeof(Expr*) * n);
+        size_t nr = 0;
+        for (size_t j = 0; j < n; j++)
+            if (j != i) rest[nr++] = expr_copy(z->data.function.args[j]);
+        Expr* c = eval_and_free(expr_new_function(expr_new_symbol(SYM_Times), rest, nr));
+        free(rest);
+        Expr* w = NULL;
+        if (is_exp) {
+            const Expr* p = f->data.function.args[1];
+            if (expr_eq(c, p) && pl_on_real_range(k, p)) w = expr_copy((Expr*)p);
+        } else {
+            mpq_t m, r;
+            mpq_init(m); mpq_init(r);
+            if (pl_rational(c, m) && mpq_sgn(m) != 0
+                && pl_rational(f->data.function.args[0], r) && mpq_sgn(r) > 0
+                && mpq_cmp_ui(r, 1, 1) != 0) {
+                if (mpq_cmp_ui(r, 1, 1) < 0) { mpq_inv(r, r); mpq_neg(m, m); }
+                mpq_t e;
+                mpq_init(e);
+                mpq_set_ui(e, pl_primitive_base(r), 1);
+                mpq_mul(m, m, e);
+                mpq_clear(e);
+                long j = pl_log_multiplier(k, m, r);
+                if (j) {
+                    Expr* base = expr_new_function(expr_new_symbol(SYM_Times), (Expr*[]){
+                        expr_bigint_normalize(expr_new_bigint_from_mpz(mpq_numref(r))),
+                        expr_new_function(expr_new_symbol(SYM_Power), (Expr*[]){
+                            expr_bigint_normalize(expr_new_bigint_from_mpz(mpq_denref(r))),
+                            expr_new_integer(-1) }, 2) }, 2);
+                    w = eval_and_free(expr_new_function(expr_new_symbol(SYM_Times), (Expr*[]){
+                        expr_new_integer(j),
+                        expr_new_function(expr_new_symbol(SYM_Log), (Expr*[]){ base }, 1) }, 2));
+                }
+            }
+            mpq_clear(m); mpq_clear(r);
+        }
+        expr_free(c);
+        if (w) return w;
+    }
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
 /* Dispatch                                                           */
 /* ------------------------------------------------------------------ */
 
@@ -504,6 +660,12 @@ static Expr* productlog_eval(long k, Expr* z) {
         bool match = expr_eq(cand, z);
         expr_free(cand);
         if (match) return pl_make_i_half_pi();
+    }
+
+    /* --- z == w E^w for a recognisable real w on the branch's real range. --- */
+    if (z->type == EXPR_FUNCTION && (k == 0 || k == -1) && !arg_is_inexact(z)) {
+        Expr* w = pl_exact_inverse(k, z);
+        if (w) return w;
     }
 
 #ifdef USE_MPFR
@@ -599,7 +761,9 @@ Expr* builtin_productlog(Expr* res) {
 #endif
         if (kexpr->type == EXPR_INTEGER) k = kexpr->data.integer;
         else if (!arg_is_inexact(z)) {
-            if (arg_is_inexact(kexpr))
+            /* A symbolic z may still become numeric (N[ProductLog[-1, a]]
+             * before a is given a value): no diagnostic for it. */
+            if (arg_is_inexact(kexpr) && expr_is_numeric_quantity(z))
                 mth_message("ProductLog", "bidx",
                             "The branch index of ProductLog must be an exact integer.");
             return NULL;

@@ -25,6 +25,7 @@
  */
 
 #include "solveinv.h"
+#include "numeric.h"
 #include "solve.h"   /* solve_ifun_claim */
 
 #include <stdbool.h>
@@ -159,8 +160,16 @@ static void branches_free(Branch* arr, size_t n) {
  *  or Sin[y] == w (#179).                                             *
  * ------------------------------------------------------------------ */
 
+static void emit_ifun_message(SolveInvCtx* ctx);
+
 static void emit_ifun(SolveInvCtx* ctx) {
     solve_ifun_note_incomplete();           /* the answer is incomplete, printed or not */
+    emit_ifun_message(ctx);
+}
+
+/* The message alone, for an inverse function that loses nothing (see
+ * named_step_is_exact): Solve announces it, the answer is still complete. */
+static void emit_ifun_message(SolveInvCtx* ctx) {
     if (!ctx || ctx->ifun_warned) return;   /* one-shot per builtin_solve call */
     /* Reduce on the stack: the "use Reduce" advice is self-contradictory and is
      * genuinely NOT a message in that context, so return before noting -- an
@@ -1102,6 +1111,8 @@ typedef struct {
     int64_t pow_n;      /* nonzero only for Power[g, n] case          */
     bool named;         /* new_rhs is a named special-function inverse */
     Expr* real_cond;    /* named: condition for a real value (owned) or NULL */
+    bool exact;         /* pow_n == -1: g == new_rhs loses and adds nothing */
+    bool exact_real;    /* the same over the Reals, under real_cond */
 } Isolation;
 
 /* Can the principal power z^p (p = m/n rational, 0 < p < 1) take the value
@@ -1271,6 +1282,23 @@ static Expr* named_inverse_real_cond(const Expr* inv) {
     return NULL;
 }
 
+/* Does payload == c have exactly the solutions of (variable argument) == its
+ * named inverse at c?  For a branch of ProductLog z == c E^c is necessary, and
+ * sufficient when c is in the range of the branch: known for a numeric c (one
+ * outside was rejected by productlog_reaches), the condition real_cond over
+ * the Reals.  Erf and Erfc are one-to-one on the real line and take every
+ * complex value but one infinitely often. */
+static void named_step_is_exact(const Expr* payload, const Expr* c, Isolation* out) {
+    const char* h = payload->data.function.head->data.symbol.name;
+    size_t n = payload->data.function.arg_count;
+    if (h == SYM_ProductLog && (n == 1 || payload->data.function.args[0]->type == EXPR_INTEGER)) {
+        out->exact = expr_is_numeric_quantity(c);
+        out->exact_real = true;
+    } else if (h == intern_symbol("Erf") || h == intern_symbol("Erfc")) {
+        out->exact_real = n == 1;
+    }
+}
+
 static bool isolate_residual(Expr* residual, Expr* var, Isolation* out);
 
 /* True iff `e` is a Plus, and we should walk its args. */
@@ -1360,6 +1388,7 @@ static bool isolate_residual(Expr* residual, Expr* var, Isolation* out) {
     if (!residual || !var || !out) return false;
     out->g = NULL; out->new_rhs = NULL; out->head = NULL; out->pow_n = 0;
     out->named = false; out->real_cond = NULL;
+    out->exact = out->exact_real = false;
 
     Expr* var_part = NULL;
     Expr* free_part = NULL;
@@ -1438,6 +1467,10 @@ static bool isolate_residual(Expr* residual, Expr* var, Isolation* out) {
                 out->new_rhs = eval_and_free(mk_pow(new_rhs, mk_pow(expr_copy(exp_), mk_int(-1))));
                 out->head = SYM_Power;
                 out->pow_n = -1;
+                /* g^(1/n) == w, w in the range of the principal root: g == w^n. */
+                out->exact = rat_transc && expr_is_numeric_quantity(out->new_rhs)
+                    && exp_->data.function.args[0]->type == EXPR_INTEGER
+                    && exp_->data.function.args[0]->data.integer == 1;
                 expr_free(payload);
                 return true;
             }
@@ -1502,6 +1535,7 @@ static bool isolate_residual(Expr* residual, Expr* var, Isolation* out) {
             out->head = SYM_Power;
             out->pow_n = -1;
             out->named = true;
+            named_step_is_exact(payload, new_rhs, out);
             out->real_cond = (h == SYM_ProductLog)
                 ? productlog_real_cond(payload, new_rhs)
                 : named_inverse_real_cond(inv);
@@ -1615,9 +1649,10 @@ static Expr* make_inverse_function_solution(const char* head_name,
  *  so x = W_n(Z)/p - b/a.  This covers x e^x = 1 (the omega           *
  *  constant), x 2^x = 3, (2x+1) e^{3x-1} = y, x = e^{-x}.  Branches:  *
  *    Complexes      every W_n, as ConditionalExpression[.., n in Z];  *
- *    Reals, Z real  W_0 for Z >= 0, W_0 and W_{-1} on [-1/e, 0),      *
+ *    Reals, Z real  W_0 for Z >= 0, W_0 and W_{-1} on (-1/e, 0),      *
  *                   none below -1/e (the equation has no real root);  *
- *    otherwise      the principal W_0 with Solve::ifun.               *
+ *    no domain      the same real branches (both on (-1/e, 0)), else   *
+ *                   the principal W_0, with Solve::ifun.              *
  * ------------------------------------------------------------------ */
 /* The terms of e as a borrowed array: Plus arguments, or e itself. */
 static Expr* const* lw_terms(const Expr* e, const char* head, size_t* n,
@@ -1824,6 +1859,51 @@ static Expr* lambert_solution(Expr* var, Expr* n, const Expr* data) {
     return mk_fn1("List", mk_fn1("List", rule));
 }
 
+static Expr* empty_list(void) { return expr_new_function(mk_sym("List"), NULL, 0); }
+
+/* Where a Lambert argument lies on the real line.  Exact: decided by the
+ * evaluator's own ordering of numeric quantities, never by a rounded double. */
+typedef enum {
+    LW_UNKNOWN,       /* symbolic, non-real, or undecided */
+    LW_BELOW,         /* Z < -1/e: no real branch */
+    LW_BRANCH_POINT,  /* Z == -1/e: W_0 == W_{-1} == -1 */
+    LW_TWO_REAL,      /* -1/e < Z < 0: W_0 and W_{-1} are both real */
+    LW_ONE_REAL       /* Z >= 0: W_0 alone */
+} LambertRegion;
+
+static bool lw_holds(const char* rel, const Expr* a, Expr* b /* consumed */) {
+    Expr* t = eval_and_free(mk_fn2(rel, expr_copy((Expr*)a), b));
+    bool yes = t->type == EXPR_SYMBOL && t->data.symbol.name == SYM_True;
+    expr_free(t);
+    return yes;
+}
+
+static LambertRegion lambert_region(const Expr* z) {
+    unsigned long fired = mth_msg_fired_count();
+    mth_msg_suppress_push();                 /* an internal probe: Less::nord */
+    Expr* nz = eval_and_free(mk_fn1("N", expr_copy((Expr*)z)));
+    bool real = nz->type == EXPR_INTEGER || nz->type == EXPR_REAL || nz->type == EXPR_BIGINT
+#ifdef USE_MPFR
+             || nz->type == EXPR_MPFR
+#endif
+             || head_is(nz, SYM_Rational);
+    expr_free(nz);
+    LambertRegion r = LW_UNKNOWN;
+    if (real) {
+        if (lw_holds("GreaterEqual", z, mk_int(0))) r = LW_ONE_REAL;
+        else {
+            Expr* bp = eval_and_free(mk_neg(mk_pow(mk_sym(SYM_E), mk_int(-1))));
+            if (lw_holds("Greater", z, expr_copy(bp)))    r = LW_TWO_REAL;
+            else if (lw_holds("Less", z, expr_copy(bp)))  r = LW_BELOW;
+            else if (lw_holds("Equal", z, expr_copy(bp))) r = LW_BRANCH_POINT;
+            expr_free(bp);
+        }
+    }
+    mth_msg_suppress_pop();
+    mth_msg_fired_restore(fired);
+    return r;
+}
+
 static Expr* peel_lambert(Expr* residual, Expr* var, SolveInvCtx* ctx) {
     Expr* data = lambert_data(residual, var);
     if (!data) return NULL;
@@ -1835,25 +1915,27 @@ static Expr* peel_lambert(Expr* residual, Expr* var, SolveInvCtx* ctx) {
             eval_and_free(mk_fn2("Element", expr_copy(Ck), mk_sym("Integers"))));
         expr_free(Ck);
     } else {
-        Expr* z = data->data.function.args[0];
-        Expr* nz = eval_and_free(mk_fn1("N", expr_copy(z)));
-        bool real_num = nz->type == EXPR_INTEGER || nz->type == EXPR_REAL
-                     || nz->type == EXPR_BIGINT || head_is(nz, SYM_Rational);
-        double zv = real_num ? (nz->type == EXPR_REAL ? nz->data.real
-                                : nz->type == EXPR_INTEGER ? (double)nz->data.integer : 0.0) : 0.0;
-        if (real_num && head_is(nz, SYM_Rational)) real_num = false;
-        expr_free(nz);
-        if (dn == SYM_Reals && real_num) {
-            /* -1/e = -0.36787944...; the boundary itself is the double root W = -1. */
-            if (zv < -0.36787944117144233) out = expr_new_function(mk_sym("List"), NULL, 0);
-            else if (zv < 0)
-                out = concat_lists(lambert_solution(var, NULL, data),
-                                   lambert_solution(var, mk_int(-1), data));
-            else out = lambert_solution(var, NULL, data);
+        LambertRegion reg = lambert_region(data->data.function.args[0]);
+        bool reals = dn == SYM_Reals;
+        /* A parametric argument over the Reals: both branches, each real
+         * exactly on its own range of the argument, which the Reals funnel
+         * attaches as a condition (W_0: Z >= -1/e, W_{-1}: -1/e <= Z < 0). */
+        bool real_param = reals && reg == LW_UNKNOWN
+                       && !expr_is_numeric_quantity(data->data.function.args[0]);
+        if (reg == LW_TWO_REAL || real_param) {
+            /* Both real branches, whatever the domain: a line meets an
+             * exponential twice, and neither intersection is the "principal"
+             * one (issue #362). */
+            out = concat_lists(lambert_solution(var, NULL, data),
+                               lambert_solution(var, mk_int(-1), data));
+        } else if (reals && reg == LW_BELOW) {
+            out = empty_list();
         } else {
             out = lambert_solution(var, NULL, data);
-            emit_ifun(ctx);
         }
+        /* Over the Reals a located argument has every real branch listed;
+         * otherwise the non-real branches are missing. */
+        if (!reals || (reg == LW_UNKNOWN && !real_param)) emit_ifun(ctx);
     }
     expr_free(data);
     return out;
@@ -1880,8 +1962,6 @@ static Expr* peel_lambert(Expr* residual, Expr* var, SolveInvCtx* ctx) {
 static const char* ctx_dom_name(const SolveInvCtx* ctx) {
     return (ctx->dom && ctx->dom->type == EXPR_SYMBOL) ? ctx->dom->data.symbol.name : NULL;
 }
-
-static Expr* empty_list(void) { return expr_new_function(mk_sym("List"), NULL, 0); }
 
 /* 1: v is an integer; 0: v is provably not an integer (exact non-integer
  * rational, or a number certified at 40 digits to be non-real or at distance
@@ -2259,7 +2339,10 @@ static Expr* solveinv_drive_core(Expr* equation, Expr* var,
             }
             if (rc && rc->type == EXPR_SYMBOL) { expr_free(rc); rc = NULL; }
         }
-        emit_ifun(ctx);
+        if (iso.exact || (iso.exact_real && ctx_dom_name(ctx) == SYM_Reals))
+            emit_ifun_message(ctx);
+        else
+            emit_ifun(ctx);
         Expr* inner = mk_fn2("Equal", iso.g, iso.new_rhs);   /* consumes both */
         ctx->depth++;
         Expr* sols = solve_inner_equation(inner, var, ctx);

@@ -1298,8 +1298,12 @@ Out[19]= {}                        (* over-determined, inconsistent *)
   the sum form `L(x) + k Π Bᵢ^{Mᵢ(x)} + c == 0` with L linear, is solved as
   `x = ProductLog[n, Z]/p - b/a`, Z = -c p e^{p b/a - q}/(k a). Over `Complexes`
   every branch: `ConditionalExpression[ProductLog[C[1], Z] …, C[1] ∈ Integers]`;
-  over `Reals` with real Z: W₀ for Z ≥ 0, W₀ and W₋₁ on [-1/e, 0), `{}` below -1/e;
-  otherwise W₀ with `Solve::ifun`. `Solve[x Exp[x] == 1, x]` is `{{x -> ProductLog[1]}}`,
+  over `Reals` with real Z: W₀ for Z ≥ 0, W₀ and W₋₁ on [-1/e, 0), `{}` below -1/e,
+  and for a parametric Z both branches, each with its range as a condition.
+  Without a domain: W₀, and W₋₁ beside it when -1/e < Z < 0, where both are real
+  (v0.7771, issue #362: `Solve[E^x == 3 x, x]` gives `-ProductLog[-1/3]` and
+  `-ProductLog[-1, -1/3]`), with `Solve::ifun` for the non-real branches left out.
+  `Reduce` lists every branch, `C[1] ∈ Integers && x == -ProductLog[C[1], -1/3]`. `Solve[x Exp[x] == 1, x]` is `{{x -> ProductLog[1]}}`,
   `Solve[x == Exp[-x], x]` likewise, `Solve[x 2^x == 3, x, Reals]` is
   `{{x -> ProductLog[3 Log[2]]/Log[2]}}`.
 - A one-element equation list in one variable (`Solve[{eqn}, {x}]`) no longer
@@ -1569,6 +1573,14 @@ is moot from inside `Reduce`. Genuine `Solve` diagnostics (`Solve::svars`,
   `cond` is the periodic `Element[C[1], Integers]` family or the principal-`Log`
   strip `-Pi < Im[C[1]] <= Pi`. Examples:
   `Reduce[Exp[2 t] - 3 Exp[t] + 2 == 0, t] -> (C[1] ∈ Integers && t == 2 I C[1] Pi) || (C[1] ∈ Integers && t == Log[2] + 2 I C[1] Pi)`.
+  Every equation that is not a polynomial in the variable takes this route, with
+  the domain passed on explicitly (`Complexes` when none is given), because
+  Solve without a domain may answer with one principal branch. If Solve used a
+  principal branch anyway, its list is not a complete description and the
+  equation is left unevaluated (v0.7771): `Reduce[E^x == 3 x, x]` was the single
+  root `x == -ProductLog[-1/3]` and is now
+  `C[1] ∈ Integers && x == -ProductLog[C[1], -1/3]`; `Reduce[2^x + 3^x == 5, x]`
+  stays unevaluated.
 - **A sum of logarithms with parameters** (`src/solve/reduce_logsum.c`), over
   the Complexes, is not routed through Solve: the fused root
   (`Log[a] - Log[b] -> Log[a/b]`) holds only where the principal branches add

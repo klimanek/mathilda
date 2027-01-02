@@ -1069,9 +1069,9 @@ static void test_real_functions(void) {
     /* Soundness: an out-of-domain point where the identity holds in C must be
      * EXCLUDED (ArcSin[2]+ArcCos[2]==Pi/2 is True in C but x=2 is not real). */
     run_test("Reduce[ArcSin[x] + ArcCos[x] == Pi/2 && x > 3/2, x, Reals]", "False");
-    /* Soundness: a free parameter declines rather than guessing. */
+    /* A parametric root carries the condition under which it is one. */
     run_test("Reduce[Sqrt[x] == a, x, Reals]",
-             "Reduce[Equal[Power[x, Rational[1, 2]], a], x, Reals]");
+             "And[GreaterEqual[a, 0], Equal[x, Power[a, 2]]]");
 }
 
 /* ------------------------------------------------------------------ *
@@ -2408,6 +2408,42 @@ static void test_principal_branch_ranges(void) {
              "Equal[x, Times[Rational[-1, 2], Power[E, Rational[-1, 2]]]]");
 }
 
+/* Reduce promises every solution.  It used to pass on Solve's principal
+ * branch (Reduce[E^x == 3 x, x] gave the single root -ProductLog[-1/3]) and to
+ * hand x E^x - 1 to the polynomial engine, which read E^x as a coefficient. */
+static void test_transcendental_completeness(void) {
+    run_test("Reduce[E^x == 3 x, x]",
+             "And[Element[C[1], Integers], Equal[x, Times[-1, ProductLog[C[1], Rational[-1, 3]]]]]");
+    run_same("Reduce[E^x == 3 x, x]", "Reduce[E^x == 3 x, x, Complexes]");
+    run_test("Reduce[x E^x == 1, x]",
+             "And[Element[C[1], Integers], Equal[x, ProductLog[C[1], 1]]]");
+    run_test("Reduce[E^x == 3 x, x, Reals]",
+             "Or[Equal[x, Times[-1, ProductLog[Rational[-1, 3]]]], "
+             "Equal[x, Times[-1, ProductLog[-1, Rational[-1, 3]]]]]");
+    run_test("Reduce[x E^x == a, x, Reals]",
+             "Or[And[GreaterEqual[a, Times[-1, Power[E, -1]]], Equal[x, ProductLog[a]]], "
+             "And[Inequality[Times[-1, Power[E, -1]], LessEqual, a, Less, 0], "
+             "Equal[x, ProductLog[-1, a]]]]");
+    run_test("Reduce[x E^x == 0, x]", "Equal[x, 0]");
+    /* Products: every factor contributes its whole family. */
+    run_test("Reduce[(E^x - 2) (Sin[x] - 1) == 0, x]",
+             "Or[And[Element[C[1], Integers], Equal[x, Plus[Times[Complex[0, 2], Pi, C[1]], Log[2]]]], "
+             "And[Element[C[1], Integers], Equal[x, Plus[Times[Rational[1, 2], Pi], Times[2, Pi, C[1]]]]]]");
+    run_test("Reduce[(E^x - 1) (x - 2) == 0, x]",
+             "Or[And[Element[C[1], Integers], Equal[x, Times[Complex[0, 2], Pi, C[1]]]], Equal[x, 2]]");
+    /* No complete answer: unevaluated, never a partial one or the equation. */
+    run_test("Head[Reduce[2^x + 3^x == 5, x]]", "Reduce");
+    run_test("Head[Reduce[Erf[x] == 1/2, x]]", "Reduce");
+    run_test("Head[Reduce[ProductLog[x] == a, x]]", "Reduce");
+    /* An inverse that is one-to-one where it is used loses nothing. */
+    run_test("Reduce[Erf[x] == 1/2, x, Reals]", "Equal[x, InverseErf[Rational[1, 2]]]");
+    run_test("Reduce[ProductLog[x] == a, x, Reals]",
+             "And[GreaterEqual[a, -1], Equal[x, Times[a, Power[E, a]]]]");
+    run_test("Reduce[Sqrt[E^x - 1] == 2, x]",
+             "And[Element[C[1], Integers], Equal[x, Plus[Times[Complex[0, 2], Pi, C[1]], Log[5]]]]");
+    run_test("Head[Reduce[x Tan[x] == 1, x]]", "Reduce");
+}
+
 /* As Solve: a pole both sides share stays excluded. */
 static void test_shared_poles_excluded(void) {
     run_test("Reduce[1/x + x == 1/x, x]", "False");
@@ -2422,6 +2458,7 @@ int main(void) {
 
     TEST(test_cx_default_domain_ineq);
     TEST(test_cx_relations_on_real_functions);
+    TEST(test_transcendental_completeness);
     TEST(test_shared_poles_excluded);
 
     TEST(test_decides_true);

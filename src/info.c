@@ -1320,7 +1320,9 @@ void info_init(void) {
         "is real for z >= -1/e and has a branch cut along (-Infinity, -1/e].\n"
         "Exact values include ProductLog[0] = 0, ProductLog[-1/E] = -1,\n"
         "ProductLog[E] = 1, ProductLog[-Pi/2] = I Pi/2 and ProductLog[k, 0] =\n"
-        "-Infinity for k != 0. Inexact real or complex arguments evaluate\n"
+        "-Infinity for k != 0; an exact argument w E^w or (j r^j) Log[r] with real\n"
+        "w = j Log[r] gives w on the branch it belongs to (w >= -1 for k = 0,\n"
+        "w <= -1 for k = -1). Inexact real or complex arguments evaluate\n"
         "numerically at machine or arbitrary (MPFR) precision. Satisfies\n"
         "D[ProductLog[z], z] = ProductLog[z]/(z (1 + ProductLog[z])). Listable.");
     symtab_set_docstring("LegendreP",
